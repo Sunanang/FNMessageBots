@@ -188,8 +188,17 @@ class RemainingReviewFixTests(unittest.TestCase):
             self.assertIs(result, supervisor.return_value.start.return_value)
             factory, host, port, path, prefix = supervisor.call_args.args
             self.assertIs(factory(), self.app)
-            self.assertEqual((host, port, path, prefix), ("127.0.0.1", "19080", socket_path, "/app/FnMessageBot"))
+            # FPK（有网关 Socket）：不开 TCP 入口，端口为空
+            self.assertEqual((host, port, path, prefix), ("127.0.0.1", "", socket_path, "/app/FnMessageBot"))
             create.assert_called_once_with(on_config_saved=callback)
+
+    def test_ui_start_without_gateway_keeps_tcp_port_for_docker(self):
+        with patch.dict(os.environ, {"UI_HOST": "0.0.0.0", "UI_PORT": "19080"}, clear=True), \
+             patch.object(ui_app, "create_app", return_value=self.app), \
+             patch.object(ui_app, "UIServerSupervisor") as supervisor:
+            ui_app.start_ui_server_in_background()
+            factory, host, port, path, prefix = supervisor.call_args.args
+            self.assertEqual((host, port, path, prefix), ("0.0.0.0", "19080", "", ""))
 
     def test_health_endpoint_needs_no_session_or_readable_config(self):
         self.config.write_text("invalid JSON")
@@ -199,6 +208,21 @@ class RemainingReviewFixTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json(), {"ok": True, "service": "fn-message-bots"})
         self.assertEqual(client.get("/api/config").status_code, 500)
+
+    def test_nas_patrol_missing_channel_returns_400_not_500(self):
+        from monitor import nas_patrol as patrol
+        client = self.app.test_client()
+        self.login(client)
+        runtime = SimpleNamespace(notifier=None, config=SimpleNamespace(nas_patrol_enabled=False, cursor_dir=str(self.base)))
+        with patch.object(ui_app, "get_runtime_monitor_app", return_value=runtime):
+            missing = client.post("/api/nas-patrol/run", json={})
+        self.assertEqual(missing.status_code, 400)
+        self.assertFalse(missing.get_json()["ok"])
+        self.assertIn("渠道", missing.get_json()["message"])
+        with patch.object(ui_app, "get_runtime_monitor_app", return_value=runtime), \
+             patch.object(patrol, "run_nas_patrol_now", return_value=(False, "巡检推送失败，请查看容器日志与推送记录。")):
+            failed = client.post("/api/nas-patrol/run", json={})
+        self.assertEqual(failed.status_code, 500)
 
     def test_failed_wan_push_keeps_baseline_and_retries_until_success(self):
         wan_ip_monitor._save_state(wan_ip_monitor._state_path(self.base), {"baseline_done": True, "last_wan_ip": "8.8.8.8"})

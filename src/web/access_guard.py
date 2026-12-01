@@ -40,6 +40,10 @@ class GatewayPrefixMiddleware:
             if path.startswith(self.prefix + "/"):
                 environ["SCRIPT_NAME"] = self.prefix
                 environ["PATH_INFO"] = path[len(self.prefix):] or "/"
+            else:
+                # 网关入口只接受带应用前缀的路径，避免 sock 上的无前缀探测/误访问
+                start_response("404 Not Found", [("Content-Type", "text/plain; charset=utf-8")])
+                return [b"Not Found"]
         return self.app(environ, start_response)
 
 

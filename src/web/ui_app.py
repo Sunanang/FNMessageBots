@@ -586,7 +586,7 @@ def create_app(on_config_saved=None) -> Flask:
         data = {
             "title": "FnMessageBot",
             "subtitle": "飞牛日志消息推送机器人",
-            "version": "2.10.1",
+            "version": "2.10.2",
             "web_password_enabled": _password_enabled(),
             "events_by_category": events_by_category,
             "third_party_events_by_category": third_party_events_by_category,
@@ -881,8 +881,9 @@ def create_app(on_config_saved=None) -> Flask:
             templates=normalize_message_templates(raw.get("message_templates")),
             official_title=official_title,
             official_note=official_note,
-            title_override=str(title_override) if has_draft else None,
-            body_override=str(body_override) if has_draft else None,
+            # None 与空串同义：与试发接口一致，避免把 JSON null 渲染成字面量 "None"
+            title_override=str(title_override or "") if has_draft else None,
+            body_override=str(body_override or "") if has_draft else None,
         )
         if rendered is None:
             # 无自定义时预览官方默认模板文案（抽屉预填）
@@ -1037,7 +1038,7 @@ def create_app(on_config_saved=None) -> Flask:
                 content,
                 {
                     "hostname": socket.gethostname(),
-                    "version": "2.10.1",
+                    "version": "2.10.2",
                 },
             )
             ok = out.get("success", False) if isinstance(out, dict) else bool(out)
@@ -1102,7 +1103,14 @@ def create_app(on_config_saved=None) -> Flask:
                     raw, raw.get("monitor_events") or [], include_patrol=True)
                 return jsonify({"ok": True, "message": message,
                                 "warnings": warning_messages(access_warnings), "warning_details": access_warnings})
-            return jsonify({"ok": False, "message": message}), 500
+            # 未配置渠道 / 运行时未就绪属于可预期的配置问题，用 400；真实推送失败仍用 500
+            text = str(message or "")
+            status = 400 if (
+                text.startswith("未配置")
+                or text.startswith("运行时未就绪")
+                or "请先保存" in text
+            ) else 500
+            return jsonify({"ok": False, "message": message}), status
         except Exception as e:
             return jsonify({"ok": False, "message": f"巡检执行异常：{e}"}), 500
 
@@ -1213,14 +1221,17 @@ def create_app(on_config_saved=None) -> Flask:
 def start_ui_server_in_background(on_config_saved=None) -> UIServerSupervisor:
     """启动并持续维护配置 UI 服务。on_config_saved 用于保存配置后的热加载。
 
-    - TCP：UI_HOST（默认 0.0.0.0）/ UI_PORT（默认 18080）；剥离客户端自带的 X-Trim-* 头。
-    - 统一网关：设置 FNMB_GATEWAY_SOCKET 时额外监听该 Unix Socket，前缀取 FNMB_GATEWAY_PREFIX。
+    - 统一网关：设置 FNMB_GATEWAY_SOCKET 时监听该 Unix Socket（FPK），前缀取 FNMB_GATEWAY_PREFIX；
+      此时不再开 TCP 入口，用户无需填写端口。
+    - TCP（Docker 等无网关场景）：UI_HOST（默认 0.0.0.0）/ UI_PORT（默认 18080）；剥离客户端自带的 X-Trim-* 头。
     """
+    socket_path = (os.getenv("FNMB_GATEWAY_SOCKET") or "").strip()
     host = (os.getenv("UI_HOST") or "0.0.0.0").strip() or "0.0.0.0"
+    tcp_port = "" if socket_path else os.getenv("UI_PORT", "18080")
     return UIServerSupervisor(
         lambda: create_app(on_config_saved=on_config_saved),
-        host, os.getenv("UI_PORT", "18080"),
-        (os.getenv("FNMB_GATEWAY_SOCKET") or "").strip(),
+        host, tcp_port,
+        socket_path,
         (os.getenv("FNMB_GATEWAY_PREFIX") or "").strip(),
     ).start()
 

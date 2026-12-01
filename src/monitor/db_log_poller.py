@@ -16,7 +16,11 @@ from typing import Callable, Dict, List, Optional, Any, Sequence
 from utils.logtime_display import (
     extract_parameter_datetime_seconds,
     format_logger_row_time,
+    is_logtime_skew_known,
     note_logtime_datetime_pair,
+    observe_live_row_wall_clock,
+    observe_logger_row,
+    set_logtime_skew_state_path,
 )
 
 from .models import JournalEntry
@@ -176,8 +180,11 @@ class DBLogPoller:
         self._thread: Optional[threading.Thread] = None
         self._cursor_file = self.cursor_dir / "db_poller_cursor.txt"
         self._batch_fail_count = 0
+        # 上一次开始轮询的时间；用于判断本轮新行是否「轮询连续」写入（见 observe_live_row_wall_clock）
+        self._last_poll_wall: Optional[float] = None
         self.logger = logging.getLogger(__name__)
         self.cursor_dir.mkdir(parents=True, exist_ok=True)
+        set_logtime_skew_state_path(self.cursor_dir / "logtime_skew.json")
 
     def add_handler(self, event_type: str, handler: Callable):
         """注册事件类型对应的处理函数（event_type 为项目内类型，如 LoginSucc、SSH_LOGIN_SUCCESS）。"""
@@ -244,20 +251,50 @@ class DBLogPoller:
             self.logger.warning("写入游标失败: %s", e)
 
     def _seed_logtime_skew_from_db(self) -> None:
-        """从近期同时带 logtime 与 parameter.datetime 的行学习差值，供 LoginSucc 等无 datetime 的事件使用。"""
+        """从带 parameter.datetime 的行学习差值，供 LoginSucc 等无 datetime 的事件使用。
+
+        先按 id 倒序扫近期行；若近期全是 LoginSucc（无 datetime），再专门查带 datetime 的行，
+        避免冷启动第一条登录通知仍差 8 小时。
+        """
         try:
             with closing(connect_readonly_with_fallback(self.db_path, timeout=5.0, allow_immutable=False)) as conn:
                 rows = conn.execute(
-                    "SELECT logtime, parameter FROM log ORDER BY id DESC LIMIT 80"
+                    "SELECT logtime, parameter FROM log ORDER BY id DESC LIMIT 300"
                 ).fetchall()
+                if not any(extract_parameter_datetime_seconds(p) is not None for _, p in rows):
+                    rows = conn.execute(
+                        "SELECT logtime, parameter FROM log"
+                        " WHERE parameter LIKE '%datetime%'"
+                        " ORDER BY id DESC LIMIT 50"
+                    ).fetchall()
+            learned = None
+            samples: List[int] = []
             for logtime, parameter in rows:
                 param_dt = extract_parameter_datetime_seconds(parameter)
                 if param_dt is None:
                     continue
-                note_logtime_datetime_pair(logtime, param_dt)
-                break
+                try:
+                    samples.append(int(param_dt) - int(logtime))
+                except (TypeError, ValueError):
+                    continue
+                if learned is None:
+                    learned = note_logtime_datetime_pair(logtime, param_dt)
+            # 多样本不一致时打警告（仍采用首个有效样本，与 note 行为一致）
+            if len(samples) >= 3:
+                distinct = {s for s in samples if abs(s) <= 172800}
+                if len(distinct) > 1:
+                    self.logger.warning(
+                        "日志库 datetime/logtime 差值不一致：%s，已采用 %+d 秒",
+                        sorted(distinct)[:5],
+                        int(learned or 0),
+                    )
+            if learned is None and not is_logtime_skew_known():
+                self.logger.warning(
+                    "库内未见可用的 parameter.datetime；将在下一条新写入的日志行到达时按其 logtime 与本机时间自动校准，"
+                    "出现 SSH/磁盘等带 datetime 的事件后会以 datetime 为准再次校准"
+                )
         except Exception as e:
-            self.logger.debug("校准 logtime 与 parameter.datetime 失败: %s", e)
+            self.logger.warning("校准 logtime 与 parameter.datetime 失败: %s", e)
 
     def _get_max_log_id(self) -> Optional[int]:
         """获取 log 表当前最大 id；启动时用此值作为游标，只处理此后新写入的记录。"""
@@ -291,9 +328,34 @@ class DBLogPoller:
                 self.skip_ssh_events = bool(self.journal_available_checker())
             except Exception as e:
                 self.logger.debug("刷新 SSH journal 可用性失败: %s", e)
+        poll_started = time.time()
+        # 上一轮距今不超过 3 个轮询周期才视为「轮询连续」：此时新行的写入时刻离现在很近，
+        # now - logtime 才能代表 logtime 相对本机时钟的差值（长时间停机后的积压行不用于估计）
+        prev_poll = self._last_poll_wall
+        self._last_poll_wall = poll_started
         rows = self._fetch_new_rows(last_id)
+        if prev_poll is not None:
+            live_poll = (poll_started - prev_poll) <= 3 * self.poll_interval
+        elif not is_logtime_skew_known() and rows:
+            # 进程启动后第一轮：cursor 通常已在库尾。若本批 logtime 跨度很短，视为启动窗口内的新写入，
+            # 允许墙钟学习（修复冷启动首条 LoginSucc）；跨度大则当作停机积压，不学。
+            times: List[int] = []
+            for row in rows:
+                try:
+                    lt = int(row.get("logtime") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if lt > 0:
+                    times.append(lt)
+            live_poll = bool(times) and (max(times) - min(times)) <= 3 * self.poll_interval
+        else:
+            live_poll = False
         batch_events: List[Dict[str, Any]] = []
         for row in rows:
+            # 未纳入监控的行也学习 datetime/logtime 差值，避免只开登录通知时永远学不到 +28800
+            observe_logger_row(row.get("logtime"), row.get("parameter"))
+            if live_poll:
+                observe_live_row_wall_clock(row.get("logtime"), row.get("parameter"), now=int(poll_started))
             row_id = row.get("id", 0)
             db_event_id = (row.get("eventId") or "").strip()
             if not db_event_id:

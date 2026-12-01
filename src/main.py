@@ -16,6 +16,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from config import Config
 from utils.logger import setup_logging
+from utils.logtime_display import (
+    apply_process_timezone,
+    describe_logtime_skew,
+    display_now_str,
+    set_logtime_skew_state_path,
+)
 from utils.push_stats import init as init_push_stats
 from utils.notification_outbox import NotificationOutbox, OutboxWriteError
 from monitor.db_log_poller import DBLogPoller
@@ -98,9 +104,15 @@ class Application:
 
     def _print_banner(self):
         """打印启动横幅"""
+        tz_label = apply_process_timezone()
+        # 先加载上次落盘的校准，横幅才不会在重启后误显示 +0
+        cursor_dir = str(getattr(self.config, "cursor_dir", "") or "").strip()
+        if cursor_dir:
+            set_logtime_skew_state_path(Path(cursor_dir) / "logtime_skew.json")
         banner = f"""
-        启动时间: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
-        运行时区: {datetime.now().astimezone().strftime('%Z (%z)')}，TZ={os.environ.get('TZ') or '系统默认'}
+        启动时间: {display_now_str()}
+        运行时区: {tz_label}，TZ={os.environ.get('TZ') or '系统默认'}
+        日志库时间校准: {describe_logtime_skew()}
         监控模式: 数据库轮询 (logger_data.db3 log 表)
         通知方式: 企业微信/企业微信应用/钉钉/飞书机器人/Bark/PushPlus/魔法推送/SMTP邮件/通用Webhook/MeoW
 
@@ -916,7 +928,7 @@ class Application:
                     self.notifier.send_system_notification(
                         'APP_ERROR',
                         '应用初始化失败: 未知错误',
-                        {'hostname': socket.gethostname(), 'version': '2.10.1'}
+                        {'hostname': socket.gethostname(), 'version': '2.10.2'}
                     )
                 sys.exit(1)
             
@@ -953,7 +965,7 @@ class Application:
                     self.notifier.send_system_notification(
                         'APP_START',
                         '飞牛NAS日志监控系统已启动，开始监控系统事件',
-                        {'hostname': socket.gethostname(), 'version': '2.10.1'}
+                        {'hostname': socket.gethostname(), 'version': '2.10.2'}
                     )
                 else:
                     print("距上次启动通知不足 10 分钟，跳过本次启动通知（避免频繁重启刷屏）")
@@ -1117,7 +1129,7 @@ class Application:
                 self.notifier.send_system_notification(
                     'APP_ERROR',
                     f'触发自动重启: {reason}',
-                    {'hostname': socket.gethostname(), 'version': '2.10.1'}
+                    {'hostname': socket.gethostname(), 'version': '2.10.2'}
                 )
         except Exception:
             pass
@@ -1141,7 +1153,7 @@ class Application:
             self.notifier.send_system_notification(
                 'APP_STOP',
                 '飞牛NAS日志监控系统已停止，监控服务暂停',
-                {'hostname': socket.gethostname(), 'version': '2.10.1'}
+                {'hostname': socket.gethostname(), 'version': '2.10.2'}
             )
 
         # 停止数据库轮询器
@@ -1195,6 +1207,8 @@ class Application:
 
 def main():
     """主函数"""
+    # Docker 等容器里必须先按 TZ 调用 tzset，否则部分 naive 时间仍按 UTC
+    apply_process_timezone()
     app = Application()
     app.run()
     raise SystemExit(getattr(app, "_exit_code", 0))
