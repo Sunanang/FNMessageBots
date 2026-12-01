@@ -330,11 +330,26 @@ class DBLogPoller:
                 self.logger.debug("刷新 SSH journal 可用性失败: %s", e)
         poll_started = time.time()
         # 上一轮距今不超过 3 个轮询周期才视为「轮询连续」：此时新行的写入时刻离现在很近，
-        # now - logtime 才能代表 logtime 相对本机时钟的差值（冷启动 / 长时间停机后的积压行不用于估计）
+        # now - logtime 才能代表 logtime 相对本机时钟的差值（长时间停机后的积压行不用于估计）
         prev_poll = self._last_poll_wall
         self._last_poll_wall = poll_started
-        live_poll = prev_poll is not None and (poll_started - prev_poll) <= 3 * self.poll_interval
         rows = self._fetch_new_rows(last_id)
+        if prev_poll is not None:
+            live_poll = (poll_started - prev_poll) <= 3 * self.poll_interval
+        elif not is_logtime_skew_known() and rows:
+            # 进程启动后第一轮：cursor 通常已在库尾。若本批 logtime 跨度很短，视为启动窗口内的新写入，
+            # 允许墙钟学习（修复冷启动首条 LoginSucc）；跨度大则当作停机积压，不学。
+            times: List[int] = []
+            for row in rows:
+                try:
+                    lt = int(row.get("logtime") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if lt > 0:
+                    times.append(lt)
+            live_poll = bool(times) and (max(times) - min(times)) <= 3 * self.poll_interval
+        else:
+            live_poll = False
         batch_events: List[Dict[str, Any]] = []
         for row in rows:
             # 未纳入监控的行也学习 datetime/logtime 差值，避免只开登录通知时永远学不到 +28800

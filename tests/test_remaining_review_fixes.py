@@ -209,6 +209,21 @@ class RemainingReviewFixTests(unittest.TestCase):
         self.assertEqual(response.get_json(), {"ok": True, "service": "fn-message-bots"})
         self.assertEqual(client.get("/api/config").status_code, 500)
 
+    def test_nas_patrol_missing_channel_returns_400_not_500(self):
+        from monitor import nas_patrol as patrol
+        client = self.app.test_client()
+        self.login(client)
+        runtime = SimpleNamespace(notifier=None, config=SimpleNamespace(nas_patrol_enabled=False, cursor_dir=str(self.base)))
+        with patch.object(ui_app, "get_runtime_monitor_app", return_value=runtime):
+            missing = client.post("/api/nas-patrol/run", json={})
+        self.assertEqual(missing.status_code, 400)
+        self.assertFalse(missing.get_json()["ok"])
+        self.assertIn("渠道", missing.get_json()["message"])
+        with patch.object(ui_app, "get_runtime_monitor_app", return_value=runtime), \
+             patch.object(patrol, "run_nas_patrol_now", return_value=(False, "巡检推送失败，请查看容器日志与推送记录。")):
+            failed = client.post("/api/nas-patrol/run", json={})
+        self.assertEqual(failed.status_code, 500)
+
     def test_failed_wan_push_keeps_baseline_and_retries_until_success(self):
         wan_ip_monitor._save_state(wan_ip_monitor._state_path(self.base), {"baseline_done": True, "last_wan_ip": "8.8.8.8"})
         notifier = Mock()

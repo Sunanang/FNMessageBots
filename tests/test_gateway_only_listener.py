@@ -44,6 +44,20 @@ class GatewayOnlyListenerTests(unittest.TestCase):
             self.assertIn(b"200 OK", headers)
             self.assertEqual(json.loads(body), {"ok": True, "service": "fn-message-bots"})
 
+    def test_gateway_socket_rejects_unprefixed_paths(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = str(Path(temp) / "app.sock")
+            supervisor = UIServerSupervisor(make_app, "127.0.0.1", "", path, "/app/FnMessageBot")
+            self.addCleanup(supervisor.stop)
+            supervisor.start()
+            with socket.socket(socket.AF_UNIX) as client:
+                client.settimeout(2)
+                client.connect(path)
+                client.sendall(b"GET /healthz HTTP/1.0\r\nHost: localhost\r\n\r\n")
+                with client.makefile("rb") as stream:
+                    response = stream.read()
+            self.assertIn(b"404 Not Found", response.split(b"\r\n", 1)[0])
+
     def test_tcp_only_keeps_docker_listener(self):
         supervisor = UIServerSupervisor(make_app, "127.0.0.1", "0")
         self.addCleanup(supervisor.stop)

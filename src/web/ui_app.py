@@ -1103,7 +1103,14 @@ def create_app(on_config_saved=None) -> Flask:
                     raw, raw.get("monitor_events") or [], include_patrol=True)
                 return jsonify({"ok": True, "message": message,
                                 "warnings": warning_messages(access_warnings), "warning_details": access_warnings})
-            return jsonify({"ok": False, "message": message}), 500
+            # 未配置渠道 / 运行时未就绪属于可预期的配置问题，用 400；真实推送失败仍用 500
+            text = str(message or "")
+            status = 400 if (
+                text.startswith("未配置")
+                or text.startswith("运行时未就绪")
+                or "请先保存" in text
+            ) else 500
+            return jsonify({"ok": False, "message": message}), status
         except Exception as e:
             return jsonify({"ok": False, "message": f"巡检执行异常：{e}"}), 500
 

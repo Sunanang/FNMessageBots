@@ -24,6 +24,7 @@ NAS_SKEW = 28800
 def _reset_logtime_state():
     # 模块级状态必须还原，否则会泄漏到同一进程里的其它测试（如 DND 用例依赖 offset=0）
     logtime_display._learned_logtime_skew_seconds = None
+    logtime_display._learned_logtime_skew_source = None
     logtime_display._skew_state_file = None
 
 
@@ -63,11 +64,29 @@ class WallClockFallbackUnitTests(unittest.TestCase):
         observe_live_row_wall_clock(now - NAS_SKEW, {'datetime': now}, now=now)
         self.assertIsNone(logtime_display._learned_logtime_skew_seconds)
 
-    def test_existing_learned_skew_is_not_replaced_by_wall_clock(self):
+    def test_datetime_learned_skew_is_not_replaced_by_wall_clock(self):
         now = 1_800_000_000
         logtime_display._learned_logtime_skew_seconds = 0
+        logtime_display._learned_logtime_skew_source = "datetime"
         observe_live_row_wall_clock(now - NAS_SKEW, {}, now=now)
         self.assertEqual(logtime_display._learned_logtime_skew_seconds, 0)
+        self.assertEqual(logtime_display._learned_logtime_skew_source, "datetime")
+
+    def test_wall_clock_skew_can_be_corrected_by_later_wall_clock(self):
+        now = 1_800_000_000
+        logtime_display._learned_logtime_skew_seconds = 0
+        logtime_display._learned_logtime_skew_source = "wall_clock"
+        observe_live_row_wall_clock(now - NAS_SKEW, {}, now=now)
+        self.assertEqual(logtime_display._learned_logtime_skew_seconds, NAS_SKEW)
+        self.assertEqual(logtime_display._learned_logtime_skew_source, "wall_clock")
+
+    def test_missing_cache_file_clears_stale_memory(self):
+        with tempfile.TemporaryDirectory() as temp:
+            logtime_display._learned_logtime_skew_seconds = NAS_SKEW
+            logtime_display._learned_logtime_skew_source = "wall_clock"
+            logtime_display.set_logtime_skew_state_path(Path(temp) / "missing.json")
+            self.assertIsNone(logtime_display._learned_logtime_skew_seconds)
+            self.assertIsNone(logtime_display._learned_logtime_skew_source)
 
 
 class SkewDescriptionTests(unittest.TestCase):
@@ -85,9 +104,12 @@ class SkewDescriptionTests(unittest.TestCase):
     def test_learned_and_env_skew_report_their_source(self):
         with patch.dict(os.environ, {}, clear=True):
             logtime_display._learned_logtime_skew_seconds = NAS_SKEW
+            logtime_display._learned_logtime_skew_source = "datetime"
             self.assertTrue(logtime_display.is_logtime_skew_known())
             self.assertIn('+28800', logtime_display.describe_logtime_skew())
             self.assertIn('缓存', logtime_display.describe_logtime_skew())
+            logtime_display._learned_logtime_skew_source = "wall_clock"
+            self.assertIn('本机时钟', logtime_display.describe_logtime_skew())
         with patch.dict(os.environ, {'LOGTIME_DISPLAY_OFFSET_SECONDS': '0'}, clear=True):
             self.assertTrue(logtime_display.is_logtime_skew_known())
             self.assertIn('环境变量', logtime_display.describe_logtime_skew())
@@ -161,8 +183,21 @@ class WallClockFallbackPollerTests(unittest.TestCase):
             self.poller._seed_logtime_skew_from_db()
         self.assertTrue(any('未见可用的 parameter.datetime' in r.getMessage() for r in captured.records))
 
-    def test_first_poll_after_alignment_does_not_learn(self):
+    def test_first_poll_short_span_learns_cold_start_login(self):
+        # 启动后第一轮、本批只有一条新 LoginSucc：应学习，且同一条通知时间已校准
         self._insert_login(2, int(time.time()) - NAS_SKEW)
+        self.poller._poll_once(self.last_id)
+        self.assertEqual(logtime_display._learned_logtime_skew_seconds, NAS_SKEW)
+        self.assertEqual(logtime_display._learned_logtime_skew_source, "wall_clock")
+        shown = datetime.strptime(self.captured[-1], '%Y-%m-%d %H:%M:%S')
+        expected = datetime.fromtimestamp(time.time(), tz=ZoneInfo('Asia/Shanghai')).replace(tzinfo=None)
+        self.assertLessEqual(abs((shown - expected).total_seconds()), 5)
+
+    def test_first_poll_wide_backlog_does_not_learn(self):
+        # 启动后第一轮若补读跨度很大的积压行，不得用墙钟学习
+        now = int(time.time())
+        self._insert_login(2, now - NAS_SKEW - 3600)
+        self._insert_login(3, now - NAS_SKEW)
         self.poller._poll_once(self.last_id)
         self.assertIsNone(logtime_display._learned_logtime_skew_seconds)
 
