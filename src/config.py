@@ -291,6 +291,9 @@ class Config:
                 self.nas_patrol_interval_minutes = int(data["nas_patrol_interval_minutes"])
             except (TypeError, ValueError):
                 pass
+        # 巡检配图：Web UI 勾选后要能立即生效，不必重启进程
+        if "card_image_enabled" in data:
+            self.card_image_enabled = as_bool(data["card_image_enabled"], False)
         if "poll_batch_summary_enabled" in data:
             self.poll_batch_summary_enabled = as_bool(data["poll_batch_summary_enabled"], False)
         if not env_skip("media_lib_logger_enabled") and "media_lib_logger_enabled" in data:

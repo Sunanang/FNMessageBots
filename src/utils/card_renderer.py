@@ -271,6 +271,18 @@ def app_icon(size: int):
     return _ICON_CACHE[size]
 
 
+def _clip(draw, text, font, max_w: float) -> str:
+    """按像素宽度截断并加省略号——比按字符数猜更可靠（中文与数字宽度差很多）。"""
+    s = str(text)
+    if max_w <= 0:
+        return ""
+    if _text_w(draw, s, font) <= max_w:
+        return s
+    while s and _text_w(draw, s + "…", font) > max_w:
+        s = s[:-1]
+    return (s + "…") if s else ""
+
+
 def _as_float(value, default: float = 0.0) -> float:
     """把可能是数字/字符串/None 的值转成 float；拿不到就返回默认值，绝不抛。"""
     try:
@@ -367,9 +379,12 @@ def _disk_card(draw, pal, x, y, w, h, item: Dict[str, Any]) -> None:
                            outline=pal["panel_line"], width=2 if pal["panel_line"] else 0)
     name = str(item.get("name") or "盘")
     vol = item.get("vol") or None
-    draw.text((x + PANEL_PAD, y + 16), name, font=_font(28), fill=pal["ink"])
-    if vol:
-        vol_name = str(vol.get("name") or "")
+    vol_name = str(vol.get("name") or "") if vol else ""
+    vol_w = _text_w(draw, vol_name, _font(22)) + (16 if vol_name else 0)
+    draw.text((x + PANEL_PAD, y + 16),
+              _clip(draw, name, _font(28), w - PANEL_PAD * 2 - vol_w),
+              font=_font(28), fill=pal["ink"])
+    if vol_name:
         draw.text((x + w - PANEL_PAD, y + 20), vol_name, font=_font(22), fill=pal["ink3"], anchor="ra")
     size = str(item.get("size") or "")
     temp = item.get("temp")
@@ -607,9 +622,12 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
             d.rounded_rectangle((PAD, 40, PAD + 72, 112), radius=18, fill=pal["avatar"])
             d.text((PAD + 36, 76), "牛", font=_font(36), fill=pal["avatar_fg"], anchor="mm")
         d.text((PAD + 92, 38), "日志推送 · 健康巡检", font=_font(23), fill=pal["ink3"])
-        d.text((PAD + 92, 66), hostname, font=_font(44), fill=pal["ink"])
         bf = _font(26)
         bw = _text_w(d, badge_text, bf)
+        # 主机名要避开右侧徽章：可用宽度 = 画布 - 左右留白 - 图标与间距 - 徽章宽 - 余量
+        host_max = CARD_W - PAD - (PAD + 92) - (bw + 44) - 24
+        d.text((PAD + 92, 66), _clip(d, hostname, _font(44), host_max),
+               font=_font(44), fill=pal["ink"])
         bx1 = CARD_W - PAD
         bx0 = bx1 - bw - 44
         d.rounded_rectangle((bx0, 40, bx1, 100), radius=30, fill=b_bg)

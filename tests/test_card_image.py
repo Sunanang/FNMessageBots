@@ -131,6 +131,40 @@ class _Resp:
     def json(self):
         return self._payload
 
+class ConfigHotReloadTests(unittest.TestCase):
+    """Web UI 勾了「巡检推送配图」并保存，运行中的进程必须立即生效（不用重启）。"""
+
+    def test_reload_from_file_applies_card_image_flag(self):
+        import json
+        import tempfile
+        from pathlib import Path
+
+        from config import Config
+
+        cfg = Config()
+        cfg.card_image_enabled = False
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            path.write_text(json.dumps({"card_image_enabled": True}), encoding="utf-8")
+            self.assertTrue(cfg.reload_from_file(path))
+        self.assertTrue(cfg.card_image_enabled, "保存后没有热加载，开关要重启才生效")
+
+    def test_reload_from_file_can_turn_it_off(self):
+        import json
+        import tempfile
+        from pathlib import Path
+
+        from config import Config
+
+        cfg = Config()
+        cfg.card_image_enabled = True
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            path.write_text(json.dumps({"card_image_enabled": False}), encoding="utf-8")
+            cfg.reload_from_file(path)
+        self.assertFalse(cfg.card_image_enabled)
+
+
 class AppIconTests(unittest.TestCase):
     """头部图标用应用自己的 icon（日志推送），找不到就退回「牛」字块。"""
 
