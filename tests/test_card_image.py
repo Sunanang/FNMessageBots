@@ -211,6 +211,52 @@ class DiskHealthTests(unittest.TestCase):
         self.assertNotEqual(healthy, unknown, "有状态与无状态的图必须不同")
 
 
+class OverallStatusTests(unittest.TestCase):
+    """顶部徽章要把磁盘 SMART 与 UPS 供电算进去——盘挂了/断电了不能还显示「正常」。"""
+
+    def setUp(self):
+        self.pal = card_renderer.palette("light")
+        self.low = [("CPU", "5", "%", 5.0)]
+
+    def test_healthy_and_low_load_is_normal(self):
+        badge, _, _ = card_renderer._overall_status(self.pal, self.low, [{"status": "健康"}], {})
+        self.assertEqual(badge, "正常")
+
+    def test_failed_disk_escalates_to_urgent(self):
+        badge, _, _ = card_renderer._overall_status(self.pal, self.low, [{"status": "异常"}], {})
+        self.assertEqual(badge, "告急", "一块盘报异常时顶部必须告急")
+
+    def test_warning_disk_escalates_to_notice(self):
+        badge, _, _ = card_renderer._overall_status(self.pal, self.low, [{"status": "警告"}], {})
+        self.assertEqual(badge, "注意")
+
+    def test_unknown_disk_health_does_not_alarm(self):
+        badge, _, _ = card_renderer._overall_status(self.pal, self.low, [{"status": "--"}], {})
+        self.assertEqual(badge, "正常", "拿不到健康状态不能当成故障")
+
+    def test_ups_on_battery_alerts(self):
+        for status in ("OB", "OB DISCHRG", "LB"):
+            with self.subTest(status=status):
+                badge, _, _ = card_renderer._overall_status(
+                    self.pal, self.low, [], {"present": True, "status": status})
+                self.assertEqual(badge, "注意", f"UPS {status} 时应提示")
+
+    def test_high_load_still_urgent(self):
+        badge, _, _ = card_renderer._overall_status(self.pal, [("CPU", "95", "%", 95.0)], [], {})
+        self.assertEqual(badge, "告急")
+
+    def test_badge_is_rendered_with_disk_health(self):
+        """端到端：一块盘异常时，图案必须和全健康时不同。"""
+        disks = [{"device": "sda", "size_gb": 4000, "temp_c": "30", "status": "健康"}]
+        payload = {"cpu_percent": 5.0, "disks": disks}
+        ok_png = card_renderer.render_patrol_card_full(payload)
+        bad_png = card_renderer.render_patrol_card_full(
+            {**payload, "disks": [{**disks[0], "status": "异常"}]})
+        self.assertIsNotNone(ok_png)
+        self.assertIsNotNone(bad_png)
+        self.assertNotEqual(ok_png, bad_png)
+
+
 class ConfigHotReloadTests(unittest.TestCase):
     """Web UI 勾了「巡检推送配图」并保存，运行中的进程必须立即生效（不用重启）。"""
 

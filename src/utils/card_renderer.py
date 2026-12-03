@@ -29,15 +29,6 @@ except Exception:  # pragma: no cover - 只有缺依赖时才走到
 CARD_W = 1080
 MAX_PNG_BYTES = 300 * 1024
 
-INK = "#14171c"
-INK3 = "#7a818a"
-LINE = "#e3e6ea"
-CELL = "#f6f7f9"
-BRAND = "#23a696"
-OK_BG, OK_FG = "#dcfce7", "#15803d"
-WARN_BG, WARN_FG = "#fef3c7", "#b45309"
-BAD_BG, BAD_FG = "#fee2e2", "#b91c1c"
-
 _FONT_CACHE: Dict[int, Any] = {}
 
 
@@ -86,31 +77,6 @@ def available() -> bool:
 def _text_w(draw, text: str, font) -> float:
     box = draw.textbbox((0, 0), text, font=font)
     return box[2] - box[0]
-
-
-def _cell(draw, x: int, y: int, w: int, h: int, label: str, value: str, unit: str,
-          pct: Optional[float]) -> None:
-    draw.rounded_rectangle((x, y, x + w, y + h), radius=20, fill=CELL)
-    label_h = _text_height(draw, CELL_LABEL_SIZE)
-    value_h = _text_height(draw, CELL_VALUE_SIZE)
-    draw.text((x + CELL_PAD, y + CELL_PAD), label, font=_font(CELL_LABEL_SIZE), fill=INK3)
-    vf = _font(CELL_VALUE_SIZE)
-    value = str(value)
-    value_y = y + CELL_PAD + label_h + GAP_LABEL_VALUE
-    draw.text((x + CELL_PAD, value_y), value, font=vf, fill=INK)
-    if unit:
-        vx = x + CELL_PAD + _text_w(draw, value, vf) + 8
-        draw.text((vx, value_y + value_h - _text_height(draw, 28) - 6),
-                  unit, font=_font(28), fill=INK3)
-    if pct is None:      # 拿不到总量/百分比时宁可不画条，也不编数据
-        return
-    bar_y = y + h - CELL_PAD - CELL_BAR_H
-    draw.rounded_rectangle((x + 26, bar_y, x + w - 26, bar_y + 12), radius=6, fill=LINE)
-    pct = max(0.0, min(100.0, _as_float(pct)))
-    inner = int((w - 52) * pct / 100)
-    if inner > 12:
-        color = BAD_FG if pct >= 90 else (WARN_FG if pct >= 75 else BRAND)
-        draw.rounded_rectangle((x + 26, bar_y, x + 26 + inner, bar_y + 12), radius=6, fill=color)
 
 
 def _finish(img) -> bytes:
@@ -387,6 +353,29 @@ def _health_style(pal, status) -> Tuple[str, str]:
     return raw, pal["ink3"]
 
 
+def _overall_status(pal, cells, disks, ups) -> Tuple[str, str, str]:
+    """整体健康判定：指标使用率 + 磁盘 SMART + UPS 供电，任一异常都要抬头。
+
+    返回 (文案, 底色, 字色)。
+    """
+    worst = max((pct for _, _, _, pct in cells if pct is not None), default=0.0)
+    for disk in disks or []:
+        text, _ = _health_style(pal, (disk or {}).get("status"))
+        if text == "异常":
+            worst = max(worst, 95.0)
+        elif text == "警告":
+            worst = max(worst, 80.0)
+    if (ups or {}).get("present"):
+        raw = str(ups.get("status") or "").upper()
+        tokens = {t for t in raw.replace("/", " ").replace(",", " ").split() if t}
+        cn = _UPS_STATUS_CN.get(raw, raw)
+        if "电池供电" in cn or "放电中" in cn or tokens & {"OB", "DISCHRG", "LB"}:
+            worst = max(worst, 85.0)
+    badge = "正常" if worst < 75 else ("注意" if worst < 90 else "告急")
+    bg, fg = _level(pal, worst)
+    return badge, bg, fg
+
+
 def _health_dot_color(pal, status):
     """状态圆点：健康用强调色（青），其余与文字同色，拿不到就是灰色。"""
     text, color = _health_style(pal, status)
@@ -409,6 +398,7 @@ def _disk_card(draw, pal, x, y, w, h, item: Dict[str, Any]) -> None:
     # 行1：盘名（左）+ 状态胶囊（右）——「这块盘是谁」与「它好不好」放在一起
     name_font = _font(28)
     badge_font = _font(22)
+    health_text = _clip(draw, health_text, badge_font, w // 2)
     badge_w = _text_w(draw, health_text, badge_font)
     dot_r = 5
     state_w = dot_r * 2 + 10 + badge_w
@@ -650,9 +640,7 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
                 d.line((x, 0, x, 5), fill=tuple(int(c1[i] + (c2[i] - c1[i]) * t) for i in range(3)))
 
         hostname = str(p.get("hostname") or "NAS")
-        worst = max((pct for _, _, _, pct in cells if pct is not None), default=0.0)
-        badge_text = "正常" if worst < 75 else ("注意" if worst < 90 else "告急")
-        b_bg, b_fg = _level(pal, worst)
+        badge_text, b_bg, b_fg = _overall_status(pal, cells, disks, ups)
 
         icon = app_icon(76)
         if icon is not None:
