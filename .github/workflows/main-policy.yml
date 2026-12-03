@@ -1,17 +1,19 @@
+# 只读事件载荷判断来源分支，不检出、不执行 PR 里的代码。
+# 注意：本仓库的 pull_request_target 事件在 GitHub 侧一律 startup_failure（0s、无 job），
+# 所以这里用 pull_request——job 只读 github.event 与 GITHUB_REPOSITORY，不碰 PR 里的代码。
 name: Main branch policy
 
-# 始终使用 main 上的可信配置；不检出、安装或运行 PR 中的代码。
 on:
-  pull_request_target:
+  pull_request:
     branches: [main]
-    types: [opened, reopened, synchronize, edited, ready_for_review]
 
-permissions: {}
+permissions:
+  contents: read
 
 jobs:
   source:
     name: Main must come from dev
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
       - name: Require same-repository dev branch
