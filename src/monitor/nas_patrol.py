@@ -2913,7 +2913,7 @@ def _lsblk_mount_to_disk() -> Dict[str, str]:
     try:
         proc = subprocess.run(
             [lsblk, "--json", "--output", "NAME,TYPE,MOUNTPOINT"],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, text=True, timeout=5,
         )
         if proc.returncode != 0 or not proc.stdout.strip():
             return mapping
@@ -2972,7 +2972,11 @@ def _collect_volumes(limit: int = 4) -> List[Dict[str, Any]]:
             })
     except Exception:
         return out
-    out.sort(key=lambda item: item["name"])
+    def _vol_order(item: Dict[str, Any]) -> tuple:
+        digits = re.sub(r"\D", "", str(item.get("name") or ""))
+        return (int(digits) if digits else 999, str(item.get("name") or ""))
+
+    out.sort(key=_vol_order)
     return out[:limit]
 
 

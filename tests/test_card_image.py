@@ -104,6 +104,43 @@ class _Resp:
     def json(self):
         return self._payload
 
+class MalformedPayloadTests(unittest.TestCase):
+    """线上巡检数据来自系统采集，字段缺失/类型错都不能让整张图渲染失败。"""
+
+    CASES = [
+        ("空 payload", {}),
+        ("只有主机名", {"hostname": "NAS"}),
+        ("卷缺 free_gb", {"hostname": "NAS", "cpu_percent": 10,
+                          "volumes": [{"name": "/vol1", "total_gb": 100, "used_pct": 50}]}),
+        ("卷缺 total_gb", {"hostname": "NAS", "cpu_percent": 10,
+                           "volumes": [{"name": "/vol1", "free_gb": 50, "used_pct": 50}]}),
+        ("卷值非数字", {"hostname": "NAS", "cpu_percent": 10,
+                        "volumes": [{"name": "/vol1", "total_gb": "abc",
+                                     "free_gb": "xyz", "used_pct": "??"}]}),
+        ("盘缺容量与温度", {"hostname": "NAS", "cpu_percent": 10, "disks": [{"name": "sda"}]}),
+        ("盘无名", {"hostname": "NAS", "cpu_percent": 10, "disks": [{}, {}]}),
+        ("有更新但没版本号", {"hostname": "NAS", "cpu_percent": 10, "has_update": True}),
+        ("UPS 只有 present", {"hostname": "NAS", "cpu_percent": 10, "ups": {"present": True}}),
+        ("CPU/内存是字符串", {"hostname": "NAS", "cpu_percent": "23", "mem_percent": "61"}),
+        ("温度是乱码", {"hostname": "NAS", "cpu_percent": 10, "cpu_temp_c": "N/A"}),
+    ]
+
+    def test_malformed_payloads_still_render(self):
+        for name, payload in self.CASES:
+            with self.subTest(case=name):
+                png = card_renderer.render_patrol_card_full(payload, collected_at="08:00")
+                self.assertIsNotNone(png, f"{name} 渲染失败")
+                self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
+
+    def test_used_capacity_falls_back_to_percentage(self):
+        """缺剩余容量时不能拿总量顶替已用量。"""
+        payload = {"hostname": "NAS", "cpu_percent": 10,
+                   "volumes": [{"name": "/vol1", "total_gb": 100, "used_pct": 50}],
+                   "disks": [{"name": "sda", "size": "100GB", "temp_c": "30"}]}
+        png = card_renderer.render_patrol_card_full(payload)
+        self.assertIsNotNone(png)
+
+
 class VolumeTests(unittest.TestCase):
     """存储空间：总容量 + 剩余 + 使用率进度条。"""
 
@@ -138,6 +175,41 @@ class VolumeTests(unittest.TestCase):
     def test_capacity_formatting(self):
         self.assertEqual(card_renderer._fmt_capacity(11175.9), "10.9 TB")
         self.assertEqual(card_renderer._fmt_capacity(138.3), "138 GB")
+
+    def test_lsblk_tree_maps_mount_to_whole_disk(self):
+        """lsblk 的树要能沿 children 上溯到 type=disk（多盘 RAID 时一个卷会挂多盘）。"""
+        import json as _json
+        from unittest.mock import patch
+        from monitor import nas_patrol
+
+        tree = {"blockdevices": [
+            {"name": "sda", "type": "disk", "mountpoint": None, "children": [
+                {"name": "sda1", "type": "part", "mountpoint": None, "children": [
+                    {"name": "md127", "type": "raid1", "mountpoint": None, "children": [
+                        {"name": "trim-0", "type": "lvm", "mountpoint": "/vol3"}]}]}]},
+            {"name": "nvme0n1", "type": "disk", "mountpoint": None, "children": [
+                {"name": "nvme0n1p1", "type": "part", "mountpoint": "/boot/efi"},
+                {"name": "nvme0n1p2", "type": "part", "mountpoint": "/"}]}]}
+        fake = SimpleNamespace(returncode=0, stdout=_json.dumps(tree))
+        with patch.object(nas_patrol.subprocess, "run", return_value=fake):
+            mapping = nas_patrol._lsblk_mount_to_disk()
+        self.assertEqual(mapping.get("/vol3"), "sda")
+        self.assertEqual(mapping.get("/"), "nvme0n1")
+        self.assertEqual(mapping.get("/boot/efi"), "nvme0n1")
+
+    def test_collect_volumes_sorts_numerically(self):
+        from unittest.mock import MagicMock, patch
+        from types import SimpleNamespace as NS
+        from monitor import nas_patrol
+
+        parts = [NS(mountpoint=f"/vol{i}", device=f"/dev/md{i}") for i in (10, 2, 1)]
+        fake = MagicMock()
+        fake.disk_partitions.return_value = parts
+        fake.disk_usage.side_effect = lambda m: NS(total=1024 ** 3, free=512 * 1024 ** 2, percent=50)
+        with patch.object(nas_patrol, "psutil", fake), patch.object(
+                nas_patrol, "_lsblk_mount_to_disk", return_value={}):
+            vols = nas_patrol._collect_volumes()
+        self.assertEqual([v["name"] for v in vols], ["/vol1", "/vol2", "/vol10"])
 
     def test_collect_volumes_filters_overlay_and_boot(self):
         """只认 /volN：docker overlay 与 /boot 必须被排除。"""

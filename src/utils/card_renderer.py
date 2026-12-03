@@ -88,34 +88,6 @@ def _text_w(draw, text: str, font) -> float:
     return box[2] - box[0]
 
 
-def _level_color(pct: float) -> Tuple[str, str]:
-    if pct >= 90:
-        return BAD_BG, BAD_FG
-    if pct >= 75:
-        return WARN_BG, WARN_FG
-    return OK_BG, OK_FG
-
-
-CELL_PAD = 24          # 指标块内上下左右留白（与面板保持一致）
-CELL_LABEL_SIZE = 24
-CELL_VALUE_SIZE = 66
-CELL_BAR_H = 12
-GAP_LABEL_VALUE = 8    # 标签 → 数字
-GAP_VALUE_BAR = 20     # 数字 → 进度条
-
-
-def _text_height(draw, size: int, sample: str = "Ag0") -> int:
-    box = draw.textbbox((0, 0), sample, font=_font(size))
-    return box[3] - box[1]
-
-
-def cell_height(draw) -> int:
-    """按真实字高算指标块高度：上留白 + 标签 + 间隔 + 数字 + 间隔 + 条 + 下留白。"""
-    return (CELL_PAD * 2 + _text_height(draw, CELL_LABEL_SIZE)
-            + GAP_LABEL_VALUE + _text_height(draw, CELL_VALUE_SIZE)
-            + GAP_VALUE_BAR + CELL_BAR_H)
-
-
 def _cell(draw, x: int, y: int, w: int, h: int, label: str, value: str, unit: str,
           pct: Optional[float]) -> None:
     draw.rounded_rectangle((x, y, x + w, y + h), radius=20, fill=CELL)
@@ -134,7 +106,7 @@ def _cell(draw, x: int, y: int, w: int, h: int, label: str, value: str, unit: st
         return
     bar_y = y + h - CELL_PAD - CELL_BAR_H
     draw.rounded_rectangle((x + 26, bar_y, x + w - 26, bar_y + 12), radius=6, fill=LINE)
-    pct = max(0.0, min(100.0, float(pct)))
+    pct = max(0.0, min(100.0, _as_float(pct)))
     inner = int((w - 52) * pct / 100)
     if inner > 12:
         color = BAD_FG if pct >= 90 else (WARN_FG if pct >= 75 else BRAND)
@@ -261,6 +233,16 @@ def _text_height(draw, size: int, sample: str = "Ag0") -> int:
     return box[3] - box[1]
 
 
+def _as_float(value, default: float = 0.0) -> float:
+    """把可能是数字/字符串/None 的值转成 float；拿不到就返回默认值，绝不抛。"""
+    try:
+        if value is None or value == "":
+            return default
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
 def _fmt_capacity(gb: float) -> str:
     """1024 以上按 TB 显示，保留一位小数。"""
     try:
@@ -335,14 +317,6 @@ def _section(draw, pal, y: int, title: str, extra: str = "") -> int:
     return y + 44
 
 
-def _chip(draw, pal, x, y, w, h, name: str, meta: str, hot: bool) -> None:
-    draw.rounded_rectangle((x, y, x + w, y + h), radius=12, fill=pal["panel"],
-                           outline=pal["panel_line"], width=2 if pal["panel_line"] else 0)
-    draw.text((x + PANEL_PAD, y + 16), name, font=_font(26), fill=pal["ink"])
-    draw.text((x + PANEL_PAD, y + 50), meta, font=_font(22),
-              fill=pal["warn_fg"] if hot else pal["ink3"])
-
-
 def _disk_card(draw, pal, x, y, w, h, item: Dict[str, Any]) -> None:
     """一块盘一张卡：盘名·卷名 / 容量·温度 / 卷使用率进度条 + 余量。"""
     draw.rounded_rectangle((x, y, x + w, y + h), radius=16, fill=pal["panel"],
@@ -363,7 +337,7 @@ def _disk_card(draw, pal, x, y, w, h, item: Dict[str, Any]) -> None:
                fill=pal["warn_fg"] if hot else pal["ink3"], anchor="ra")
     if not vol:
         return
-    used_pct = max(0.0, min(100.0, float(vol.get("used_pct") or 0)))
+    used_pct = max(0.0, min(100.0, _as_float(vol.get("used_pct"))))
     bar_y = y + h - 56
     bar_x0, bar_x1 = x + PANEL_PAD, x + w - PANEL_PAD
     draw.rounded_rectangle((bar_x0, bar_y, bar_x1, bar_y + CELL_BAR_H), radius=6, fill=pal["track"])
@@ -372,10 +346,15 @@ def _disk_card(draw, pal, x, y, w, h, item: Dict[str, Any]) -> None:
         draw.rounded_rectangle((bar_x0, bar_y, bar_x0 + inner, bar_y + CELL_BAR_H), radius=6,
                             fill=_bar_color(pal, used_pct))
     # 文案与进度条同一维度：已用百分比 · 已用容量 / 总容量（不再出现"余"字）
-    total_gb = float(vol.get("total_gb") or 0)
-    free_gb = float(vol.get("free_gb") or 0)
-    used_gb = total_gb - free_gb if total_gb > 0 else 0.0
-    if used_gb < 0:
+    total_gb = _as_float(vol.get("total_gb"))
+    free_raw = vol.get("free_gb")
+    has_free = free_raw not in (None, "")
+    free_gb = _as_float(free_raw)
+    if total_gb > 0 and has_free:
+        used_gb = max(0.0, total_gb - free_gb)
+    elif total_gb > 0:
+        used_gb = total_gb * used_pct / 100.0   # 没有剩余值时按百分比反推，不要拿总量顶替
+    else:
         used_gb = 0.0
     text = (f"已用 {used_pct:.0f}% · {_fmt_capacity(used_gb)}"
             f" / 共 {_fmt_capacity(total_gb)}")
@@ -397,21 +376,24 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
         volumes = [v for v in (p.get("volumes") or []) if isinstance(v, dict)][:6]
 
         cells: List[Tuple[str, str, str, Optional[float]]] = []
-        if have("cpu_percent"):
-            cells.append(("CPU", f"{float(p['cpu_percent']):.0f}", "%", float(p["cpu_percent"])))
-        if have("mem_percent"):
-            cells.append(("内存", f"{float(p['mem_percent']):.0f}", "%", float(p["mem_percent"])))
-        if have("cpu_temp_c"):
-            cells.append(("CPU 温度", f"{float(p['cpu_temp_c']):.0f}", "°C", min(100.0, float(p["cpu_temp_c"]))))
+        cpu_v = _as_float(p.get("cpu_percent"), -1.0) if have("cpu_percent") else -1.0
+        if cpu_v >= 0:
+            cells.append(("CPU", f"{cpu_v:.0f}", "%", min(100.0, cpu_v)))
+        mem_v = _as_float(p.get("mem_percent"), -1.0) if have("mem_percent") else -1.0
+        if mem_v >= 0:
+            cells.append(("内存", f"{mem_v:.0f}", "%", min(100.0, mem_v)))
+        temp_v = _as_float(p.get("cpu_temp_c"), -1.0) if have("cpu_temp_c") else -1.0
+        if temp_v >= 0:
+            cells.append(("CPU 温度", f"{temp_v:.0f}", "°C", min(100.0, temp_v)))
         if volumes:
-            total_gb = sum(float(v.get("total_gb") or 0) for v in volumes)
-            free_gb = sum(float(v.get("free_gb") or 0) for v in volumes)
+            total_gb = sum(_as_float(v.get("total_gb")) for v in volumes)
+            free_gb = sum(_as_float(v.get("free_gb")) for v in volumes)
             if total_gb > 0:
                 used_pct = max(0.0, min(100.0, (1 - free_gb / total_gb) * 100))
                 # 四块统一成"使用率"维度：数值、进度条、颜色阈值三者同义
                 cells.append(("空间已用", f"{used_pct:.0f}", "%", used_pct))
         elif have("disk_free_gb"):
-            free = float(p["disk_free_gb"])
+            free = _as_float(p.get("disk_free_gb"))
             cells.append(("磁盘余量", f"{free / 1024:.1f}" if free >= 1024 else f"{free:.0f}",
                           "TB" if free >= 1024 else "GB", None))
         cells = cells[:4]
@@ -461,7 +443,7 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
             temp = disk.get("temp_c")
             hot = False
             try:
-                hot = float(temp) >= 50 if temp not in (None, "", "--") else False
+                hot = _as_float(temp, -1.0) >= 50 if temp not in (None, "", "--") else False
             except (TypeError, ValueError):
                 hot = False
             disk_items.append({"name": name, "size": size, "temp": temp, "hot": hot,
@@ -592,7 +574,7 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
                     y += 12
                 bar_w = CARD_W - PAD * 2
                 for vol in loose_vols:
-                    used_pct = max(0.0, min(100.0, float(vol.get("used_pct") or 0)))
+                    used_pct = max(0.0, min(100.0, _as_float(vol.get("used_pct"))))
                     right = (f"{used_pct:.0f}% · 余 {_fmt_capacity(vol.get('free_gb'))}"
                              f" / 共 {_fmt_capacity(vol.get('total_gb'))}")
                     d.text((PAD, y), str(vol.get("name") or "存储"), font=_font(28), fill=pal["ink"])
@@ -649,7 +631,7 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
                 r, c = divmod(idx, 2)
                 bx = PAD + c * (cell_w + GAP)
                 by = header_h + r * (cell_h + GAP) + cell_h - CELL_PAD - CELL_BAR_H
-                inner = int((cell_w - CELL_PAD * 2) * max(0.0, min(100.0, float(pct))) / 100)
+                inner = int((cell_w - CELL_PAD * 2) * max(0.0, min(100.0, _as_float(pct))) / 100)
                 if inner > 12:
                     boxes.append(((bx + CELL_PAD, by, bx + CELL_PAD + inner, by + CELL_BAR_H), 6))
             if boxes:
