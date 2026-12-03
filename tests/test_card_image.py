@@ -104,6 +104,42 @@ class _Resp:
     def json(self):
         return self._payload
 
+class RealPayloadTests(unittest.TestCase):
+    """用 NAS 上真实采集到的 payload（已脱敏）当夹具——真实字段名和假数据不一样，
+    这一步能抓到「按想象的 schema 写代码」的错误。"""
+
+    FIXTURE = Path(__file__).resolve().parent / "fixtures" / "patrol_payload_real.json"
+
+    def _payload(self):
+        import json
+
+        return json.loads(self.FIXTURE.read_text(encoding="utf-8"))
+
+    def test_real_payload_renders_both_themes(self):
+        payload = self._payload()
+        for theme in ("light", "dark"):
+            png = card_renderer.render_patrol_card_full(
+                payload, collected_at="08:00", version="2.10.3", theme=theme)
+            self.assertIsNotNone(png, f"{theme} 渲染失败")
+            self.assertLess(len(png), 300 * 1024)
+
+    def test_real_disk_uses_device_and_size(self):
+        """真实盘的容量字段是 size_gb、盘名在 device；写成 size/name 会画成空白。"""
+        payload = self._payload()
+        disk = payload["disks"][0]
+        self.assertIn("device", disk)
+        self.assertIn("size_gb", disk)
+        png = card_renderer.render_patrol_card_full(payload)
+        self.assertIsNotNone(png)
+
+    def test_real_payload_has_no_volumes_key(self):
+        """旧版 payload 没有 volumes：卡片要能退回用各盘文件系统容量算使用率。"""
+        payload = self._payload()
+        self.assertNotIn("volumes", payload)
+        png = card_renderer.render_patrol_card_full(payload)
+        self.assertIsNotNone(png)
+
+
 class MalformedPayloadTests(unittest.TestCase):
     """线上巡检数据来自系统采集，字段缺失/类型错都不能让整张图渲染失败。"""
 
@@ -315,6 +351,108 @@ class WechatImageTests(unittest.TestCase):
         n = MultiPlatformNotifier(wechat_webhook_url="")
         self.addCleanup(n.close)
         ok, _ = n._send_wechat_image(b"x")
+        self.assertFalse(ok)
+
+
+class WechatImageLiveTests(unittest.TestCase):
+    """起一个本地假企业微信，走真实 HTTP 跑完「上传→发图」两步。
+
+    之前的用例都是 mock requests，只能验证调用顺序；这里验证的是真实的
+    URL 拼装、multipart 表单、JSON 解析，任何一环写错都会暴露。
+    """
+
+    def setUp(self):
+        import json
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        self.json = json
+        self.seen = {"upload": None, "send": None}
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(length)
+                if "upload_media" in self.path:
+                    outer.seen["upload"] = {
+                        "path": self.path,
+                        "content_type": self.headers.get("Content-Type", ""),
+                        "has_png": b"\x89PNG" in body,
+                        "length": length,
+                    }
+                    payload = {"media_id": "MID-live-test"}
+                else:
+                    try:
+                        data = json.loads(body.decode("utf-8"))
+                    except Exception:
+                        data = {}
+                    outer.seen["send"] = {"path": self.path, "body": data}
+                    payload = {"errcode": 0, "errmsg": "ok"}
+                raw = json.dumps(payload).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.addCleanup(self.server.shutdown)
+
+    def _notifier(self):
+        import os
+        from unittest.mock import patch
+
+        patcher = patch.dict(os.environ, {"no_proxy": "127.0.0.1,localhost",
+                                          "NO_PROXY": "127.0.0.1,localhost"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        n = MultiPlatformNotifier(
+            wechat_webhook_url=f"http://127.0.0.1:{self.port}/cgi-bin/webhook/send?key=LIVETEST",
+            timeout=5,
+        )
+        self.addCleanup(n.close)
+        return n
+
+    def test_two_step_image_push_over_http(self):
+        png = card_renderer.render_patrol_card_full(
+            {"hostname": "NAS", "cpu_percent": 23.0, "mem_percent": 61.0}, theme="dark")
+        self.assertIsNotNone(png)
+        ok, detail = self._notifier()._send_wechat_image(png)
+        self.assertTrue(ok, detail)
+        upload = self.seen["upload"]
+        self.assertIn("key=LIVETEST", upload["path"])
+        self.assertIn("type=image", upload["path"])
+        self.assertIn("multipart/form-data", upload["content_type"])
+        self.assertTrue(upload["has_png"], "上传的内容里没有 PNG 头")
+        send = self.seen["send"]
+        self.assertEqual(send["body"].get("msgtype"), "image")
+        self.assertEqual(send["body"]["image"]["media_id"], "MID-live-test")
+
+    def test_business_error_returns_false(self):
+        png = card_renderer.render_patrol_card_full({"hostname": "NAS", "cpu_percent": 10.0})
+        n = self._notifier()
+        original = self.server.RequestHandlerClass.do_POST
+
+        def fail_post(handler):
+            handler.send_response(200)
+            raw = self.json.dumps({"errcode": 40058, "errmsg": "invalid media"}).encode()
+            handler.send_header("Content-Type", "application/json")
+            handler.send_header("Content-Length", str(len(raw)))
+            handler.end_headers()
+            handler.wfile.write(raw)
+
+        self.server.RequestHandlerClass.do_POST = fail_post
+        try:
+            ok, _ = n._send_wechat_image(png)
+        finally:
+            self.server.RequestHandlerClass.do_POST = original
         self.assertFalse(ok)
 
 

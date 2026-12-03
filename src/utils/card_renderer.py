@@ -300,8 +300,14 @@ def _panel(draw, pal, x, y, w, h, label: str, value: str, accent: str) -> None:
     draw.rounded_rectangle((x, y, x + w, y + h), radius=16, fill=pal["panel"],
                            outline=pal["panel_line"], width=2 if pal["panel_line"] else 0)
     draw.text((x + PANEL_PAD, y + 16), label, font=_font(22), fill=pal["ink3"])
-    text = value if len(value) <= 17 else value[:16] + "…"
-    draw.text((x + PANEL_PAD, y + 52), text, font=_font(28), fill=accent)
+    value_font = _font(28)
+    text = str(value)
+    max_w = w - PANEL_PAD * 2
+    if _text_w(draw, text, value_font) > max_w:
+        while text and _text_w(draw, text + "…", value_font) > max_w:
+            text = text[:-1]
+        text = text + "…" if text else ""
+    draw.text((x + PANEL_PAD, y + 52), text, font=value_font, fill=accent)
 
 
 def _section(draw, pal, y: int, title: str, extra: str = "") -> int:
@@ -392,6 +398,17 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
                 used_pct = max(0.0, min(100.0, (1 - free_gb / total_gb) * 100))
                 # 四块统一成"使用率"维度：数值、进度条、颜色阈值三者同义
                 cells.append(("空间已用", f"{used_pct:.0f}", "%", used_pct))
+        elif disks_raw := [d for d in (p.get("disks") or []) if isinstance(d, dict)]:
+            # 旧版 payload 没有 volumes：用各盘的文件系统总量与剩余合计，比只看根分区更贴近实况
+            fs_total = sum(_as_float(d.get("filesystem_size_gb")) for d in disks_raw)
+            fs_free = sum(_as_float(d.get("free_gb")) for d in disks_raw)
+            if fs_total > 0 and fs_free > 0:
+                used_pct = max(0.0, min(100.0, (1 - fs_free / fs_total) * 100))
+                cells.append(("空间已用", f"{used_pct:.0f}", "%", used_pct))
+            elif have("disk_free_gb"):
+                free = _as_float(p.get("disk_free_gb"))
+                cells.append(("磁盘余量", f"{free / 1024:.1f}" if free >= 1024 else f"{free:.0f}",
+                              "TB" if free >= 1024 else "GB", None))
         elif have("disk_free_gb"):
             free = _as_float(p.get("disk_free_gb"))
             cells.append(("磁盘余量", f"{free / 1024:.1f}" if free >= 1024 else f"{free:.0f}",
@@ -431,23 +448,41 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
                 vol_by_disk[key] = vol
         attached = {id(v) for v in vol_by_disk.values()}
 
+        vols_by_name = {str(v.get("name") or ""): v for v in volumes}
         disks = [d for d in (p.get("disks") or []) if isinstance(d, dict)]
         disk_items: List[Dict[str, Any]] = []
         for disk in disks[:6]:
-            name = str(disk.get("name") or disk.get("dev") or disk.get("device") or "盘")
+            # 真实采集里盘名在 device（sda / nvme0n1），name 是「硬盘1」这种人话
+            device = str(disk.get("device") or "").strip()
+            name = device or str(disk.get("name") or disk.get("dev") or "盘")
+            mount = str(disk.get("mount_point") or "").strip()
+            # 容量：优先物理容量 size_gb，其次文件系统大小，最后兼容旧字段
             size = ""
-            for key in ("size", "capacity"):
-                if disk.get(key):
-                    size = str(disk[key])
-                    break
+            if disk.get("size_gb") not in (None, ""):
+                size = _fmt_capacity(_as_float(disk.get("size_gb")))
+            elif disk.get("filesystem_size_gb") not in (None, ""):
+                size = _fmt_capacity(_as_float(disk.get("filesystem_size_gb")))
+            else:
+                for key in ("size", "capacity"):
+                    if disk.get(key):
+                        size = str(disk[key])
+                        break
             temp = disk.get("temp_c")
-            hot = False
-            try:
-                hot = _as_float(temp, -1.0) >= 50 if temp not in (None, "", "--") else False
-            except (TypeError, ValueError):
-                hot = False
-            disk_items.append({"name": name, "size": size, "temp": temp, "hot": hot,
-                               "vol": vol_by_disk.get(name)})
+            hot = _as_float(temp, -1.0) >= 50 if temp not in (None, "", "--") else False
+            # 卷：先按 device / 盘名 / 挂载点匹配；都没有就用盘自身的总量与剩余算一条
+            vol = vol_by_disk.get(device) or vols_by_name.get(mount)
+            if vol is None:
+                fs_size = _as_float(disk.get("filesystem_size_gb"))
+                free = disk.get("free_gb")
+                if fs_size > 0 and free not in (None, ""):
+                    free_gb = _as_float(free)
+                    vol = {
+                        "name": mount,
+                        "total_gb": fs_size,
+                        "free_gb": free_gb,
+                        "used_pct": max(0.0, min(100.0, (1 - free_gb / fs_size) * 100)),
+                    }
+            disk_items.append({"name": name, "size": size, "temp": temp, "hot": hot, "vol": vol})
         if len(disks) > 6:
             disk_items.append({"name": f"另有 {len(disks) - 6} 块", "size": "", "temp": None,
                                "hot": False, "vol": None})
@@ -550,9 +585,8 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
                 accent = pal["ink"]
                 if label == "系统更新" and p.get("has_update") is True:
                     accent = pal["warn_fg"]
-                solo = odd and idx == len(pairs) - 1
                 _panel(d, pal, PAD + c * (cell_w + GAP), y + r * (PANEL_H + ROW_GAP),
-                       full_w if solo else cell_w, PANEL_H, label, value, accent)
+                       cell_w, PANEL_H, label, value, accent)
             y += pair_rows * PANEL_H + (pair_rows - 1) * ROW_GAP + SEC_GAP
 
         if disk_items or loose_vols:

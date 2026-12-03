@@ -1064,7 +1064,6 @@ class UnifiedNotifier:
             from utils import card_renderer
 
             version = str(getattr(self.config, "app_version", "") or "")
-            # 优先画全量卡（系统/网络/磁盘/UPS 都在），失败退回精简卡
             # 配图风格跟主页顶部那个浅色/深色切换保持一致（值存在 ui_preferences.json）
             try:
                 from web.ui_preferences import current_theme

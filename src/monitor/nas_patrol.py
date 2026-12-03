@@ -2993,7 +2993,7 @@ def _collect_patrol_payload(_cfg: Any, _state: Dict[str, Any]) -> Dict[str, Any]
     system_version = _read_system_version()
     fnos_version = _read_fnos_version(log_hint_v)
     has_update, update_latest = _read_update_status(
-        bool(getattr(_cfg, "system_update_check_enabled", False))
+        bool(getattr(cfg, "system_update_check_enabled", False))
     )
     boot_ts = psutil.boot_time() if psutil else 0.0
     uptime = _fmt_uptime(time.time() - boot_ts) if boot_ts > 0 else "--"
