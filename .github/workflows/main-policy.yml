@@ -1,7 +1,8 @@
+# 只读事件载荷判断来源分支，不检出、不执行 PR 里的代码。
 name: Main branch policy
 
 on:
-  pull_request_target:
+  pull_request:
     branches: [main]
 
 permissions:
