@@ -144,6 +144,7 @@ LIGHT = {
     "accent": "#23a696",
     "avatar": "#14171c",
     "avatar_fg": "#ffffff",
+    "icon_line": "#d9dee5",
     "ok_bg": "#dcfce7", "ok_fg": "#15803d",
     "warn_bg": "#fef3c7", "warn_fg": "#b45309",
     "bad_bg": "#fee2e2", "bad_fg": "#b91c1c",
@@ -164,6 +165,7 @@ DARK = {
     "accent": "#2dd4bf",
     "avatar": "#1c232b",
     "avatar_fg": "#2dd4bf",
+    "icon_line": "#39424e",
     "ok_bg": "#0f2a22", "ok_fg": "#34d399",
     "warn_bg": "#2c2110", "warn_fg": "#f0b429",
     "bad_bg": "#2c1416", "bad_fg": "#f87171",
@@ -598,6 +600,9 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
         icon = app_icon(76)
         if icon is not None:
             img.paste(icon[0], (PAD, 40), icon[1])
+            # 图标自带白底，浅色卡片上会糊在一起——沿圆角描一圈细线界定边界
+            d.rounded_rectangle((PAD, 40, PAD + 75, 115), radius=19,
+                                outline=pal.get("icon_line") or pal["line"], width=2)
         else:
             d.rounded_rectangle((PAD, 40, PAD + 72, 112), radius=18, fill=pal["avatar"])
             d.text((PAD + 36, 76), "牛", font=_font(36), fill=pal["avatar_fg"], anchor="mm")

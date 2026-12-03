@@ -141,6 +141,13 @@ class AppIconTests(unittest.TestCase):
         self.assertEqual(image.size, (76, 76))
         self.assertEqual(mask.size, (76, 76))
 
+    def test_icon_has_border_color_in_both_themes(self):
+        """图标自带白底，浅色卡片上必须有描边色界定边界。"""
+        for theme in ("light", "dark"):
+            pal = card_renderer.palette(theme)
+            self.assertIn("icon_line", pal, f"{theme} 缺少 icon_line")
+            self.assertRegex(str(pal["icon_line"]), r"^#[0-9a-fA-F]{6}$")
+
     def test_render_falls_back_when_icon_missing(self):
         from unittest.mock import patch
 
