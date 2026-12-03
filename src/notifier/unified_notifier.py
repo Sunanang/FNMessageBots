@@ -1065,20 +1065,10 @@ class UnifiedNotifier:
 
             version = str(getattr(self.config, "app_version", "") or "")
             # 优先画全量卡（系统/网络/磁盘/UPS 都在），失败退回精简卡
+            theme = str(getattr(self.config, "card_theme", "light") or "light")
             png = card_renderer.render_patrol_card_full(
-                payload, collected_at=timestamp or "", version=version
+                payload, collected_at=timestamp or "", version=version, theme=theme
             )
-            if not png:
-                png = card_renderer.render_patrol_card({
-                    "hostname": payload.get("hostname"),
-                    "cpu": payload.get("cpu_percent"),
-                    "mem": payload.get("mem_percent"),
-                    "temp": payload.get("cpu_temp_c"),
-                    "disk_free_gb": payload.get("disk_free_gb"),
-                    "note": payload.get("uptime_text") or "",
-                    "collected_at": timestamp or "",
-                    "version": version,
-                })
             if not png:
                 self.logger.debug("巡检卡片渲染不可用，跳过配图")
                 return False

@@ -24,14 +24,14 @@ class CardRendererTests(unittest.TestCase):
         self.assertLess(size_kb, 4096, f"字体子集过大: {size_kb:.0f} KB")
 
     def test_renders_png_within_chat_limits(self):
-        png = card_renderer.render_patrol_card(PATROL)
+        png = card_renderer.render_patrol_card_full(PATROL)
         self.assertIsNotNone(png, "渲染失败")
         self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n", "不是 PNG")
         self.assertLess(len(png), 300 * 1024, "图片超过 300KB 预算")
 
     def test_missing_values_are_skipped_not_faked(self):
         """只有 CPU 时也要能出图；没有的项不能编造。"""
-        png = card_renderer.render_patrol_card({"hostname": "NAS", "cpu": 10})
+        png = card_renderer.render_patrol_card_full({"hostname": "NAS", "cpu_percent": 10})
         self.assertIsNotNone(png)
 
     def test_full_card_covers_all_payload_fields(self):
@@ -65,15 +65,33 @@ class CardRendererTests(unittest.TestCase):
         png = card_renderer.render_patrol_card_full({"hostname": "NAS", "cpu_percent": 12.0})
         self.assertIsNotNone(png)
 
+    def test_dark_theme_renders_and_differs(self):
+        payload = dict(hostname="NAS", cpu_percent=23.0, mem_percent=61.0, uptime_text="3天2时0分0秒")
+        light = card_renderer.render_patrol_card_full(payload, theme="light")
+        dark = card_renderer.render_patrol_card_full(payload, theme="dark")
+        self.assertIsNotNone(light)
+        self.assertIsNotNone(dark)
+        self.assertNotEqual(light, dark, "深色与浅色必须不是同一张图")
+        self.assertLess(len(dark), 300 * 1024)
+
+    def test_unknown_theme_falls_back_to_light(self):
+        payload = dict(hostname="NAS", cpu_percent=10.0)
+        self.assertEqual(card_renderer.palette("nonsense"), card_renderer.LIGHT)
+        self.assertIsNotNone(card_renderer.render_patrol_card_full(payload, theme="nonsense"))
+
+    def test_dark_palette_has_glow_and_light_does_not(self):
+        self.assertIsNotNone(card_renderer.DARK.get("glow"))
+        self.assertIsNone(card_renderer.LIGHT.get("glow"))
+
     def test_returns_none_when_pillow_missing(self):
         with patch.object(card_renderer, "_PIL_AVAILABLE", False):
-            self.assertIsNone(card_renderer.render_patrol_card(PATROL))
+            self.assertIsNone(card_renderer.render_patrol_card_full(PATROL))
 
     def test_returns_none_when_font_missing(self):
         with patch.object(card_renderer, "font_path", return_value=None), patch.object(
             card_renderer, "_FONT_CACHE", {}
         ):
-            self.assertIsNone(card_renderer.render_patrol_card(PATROL))
+            self.assertIsNone(card_renderer.render_patrol_card_full(PATROL))
 
 
 class _Resp:

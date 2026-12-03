@@ -1313,6 +1313,13 @@
           </div>
           <div class="field-helper">每天那条巡检除了文字，再发一张健康面板图（企业微信专属；其它渠道暂不支持图片，未配置企业微信时自动只发文字）。</div>
           <div class="field-label" style="display: flex; align-items: center; gap: 8px; margin: 12px 0 8px;">
+            <span>配图风格</span>
+            <select id="input-card-theme" style="padding: 4px 8px;">
+              <option value="light">浅色（白底）</option>
+              <option value="dark">深色（黑色系）</option>
+            </select>
+          </div>
+          <div class="field-label" style="display: flex; align-items: center; gap: 8px; margin: 12px 0 8px;">
             <input type="checkbox" id="input-system-update-check" />
             <span>巡检时检查系统更新</span>
           </div>
@@ -2663,6 +2670,7 @@
         dnd_start_time: document.getElementById("input-dnd-start").value || "22:00",
         dnd_end_time: document.getElementById("input-dnd-end").value || "07:00",
         card_image_enabled: document.getElementById("input-card-image-enabled").checked,
+        card_theme: document.getElementById("input-card-theme").value,
         system_update_check_enabled: document.getElementById("input-system-update-check").checked,
         startup_quiet_enabled: document.getElementById("input-startup-quiet-enabled").checked,
         startup_quiet_seconds: (function () {
@@ -3210,6 +3218,7 @@
         };
 
         document.getElementById("input-card-image-enabled").checked = !!data.card_image_enabled;
+        document.getElementById("input-card-theme").value = data.card_theme === "dark" ? "dark" : "light";
         document.getElementById("input-system-update-check").checked = !!data.system_update_check_enabled;
         const quietEnabled = !!data.startup_quiet_enabled;
         document.getElementById("input-startup-quiet-enabled").checked = quietEnabled;
