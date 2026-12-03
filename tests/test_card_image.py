@@ -56,6 +56,79 @@ class _Resp:
         return self._payload
 
 
+class OtherCardTests(unittest.TestCase):
+    """崩溃 / 存储 / 影视三类卡片 + 事件分发。"""
+
+    def test_crash_card_renders(self):
+        png = card_renderer.render_crash_card(dict(
+            name="immich-server", exit_code=137, image="ghcr.io/x/y:v1",
+            uptime="3 天", log_lines=["ERROR out of memory", "signal 9"], hint="内存不足"))
+        self.assertIsNotNone(png)
+        self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
+        self.assertLess(len(png), 300 * 1024)
+
+    def test_storage_card_renders_without_temperature(self):
+        png = card_renderer.render_storage_card(dict(
+            title="存储空间 1 已降级", severity="bad",
+            disks=[{"name": "sdb", "size": "4TB", "state": "已离线"},
+                   {"name": "sda", "size": "4TB", "state": "正常"}],
+            used_pct=74, advice="建议换盘"))
+        self.assertIsNotNone(png)
+
+    def test_media_card_renders(self):
+        png = card_renderer.render_media_card(dict(
+            title="入库 5 部", added=5, scraped=3, titles=["某电影", "某剧 S02"]))
+        self.assertIsNotNone(png)
+
+    def test_dispatch_maps_event_types(self):
+        self.assertIsNotNone(card_renderer.render_event_card(
+            "APP_CRASH", {"data": {"DISPLAY_NAME": "相册"}, "message": "崩溃"}))
+        self.assertIsNotNone(card_renderer.render_event_card(
+            "STORAGE_DEGRADED", {"message": "存储降级", "disks": []}))
+        self.assertIsNotNone(card_renderer.render_event_card(
+            "MEDIA_LIBRARY_SUMMARY", {"title": "某电影"}))
+
+    def test_dispatch_ignores_unknown_and_patrol(self):
+        for et in ("LoginSucc", "APP_STARTED", "TEST_PUSH"):
+            self.assertIsNone(card_renderer.render_event_card(et, {}))
+
+    def test_all_cards_degrade_without_pillow(self):
+        with patch.object(card_renderer, "_PIL_AVAILABLE", False):
+            self.assertIsNone(card_renderer.render_crash_card({"name": "x"}))
+            self.assertIsNone(card_renderer.render_storage_card({"title": "x"}))
+            self.assertIsNone(card_renderer.render_media_card({"title": "x"}))
+
+
+class EventCardDispatchTests(unittest.TestCase):
+    def _notifier(self, enabled: bool):
+        n = MultiPlatformNotifier(
+            wechat_webhook_url="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=k",
+            card_image_enabled=enabled,
+        )
+        self.addCleanup(n.close)
+        n._send_to_wechat = Mock(return_value=(True, {"channel": "企业微信", "success": True}))
+        n._send_wechat_image = Mock(return_value=(True, {}))
+        return n
+
+    def test_sends_card_after_successful_crash_push(self):
+        n = self._notifier(True)
+        with patch("utils.push_history.add_record"), patch("utils.push_stats.record"):
+            n.send_notification("APP_CRASH", {"data": {"DISPLAY_NAME": "相册"}, "message": "异常退出"}, "{}", "now")
+        n._send_wechat_image.assert_called_once()
+
+    def test_no_card_when_disabled(self):
+        n = self._notifier(False)
+        with patch("utils.push_history.add_record"), patch("utils.push_stats.record"):
+            n.send_notification("APP_CRASH", {"data": {"DISPLAY_NAME": "相册"}}, "{}", "now")
+        n._send_wechat_image.assert_not_called()
+
+    def test_patrol_is_left_to_its_own_hook(self):
+        n = self._notifier(True)
+        with patch("utils.push_history.add_record"), patch("utils.push_stats.record"):
+            n.send_notification("NAS_PATROL_REPORT", {"hostname": "NAS"}, "{}", "now")
+        n._send_wechat_image.assert_not_called()
+
+
 class WechatImageTests(unittest.TestCase):
     def setUp(self):
         self.n = MultiPlatformNotifier(
