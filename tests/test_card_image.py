@@ -131,6 +131,76 @@ class _Resp:
     def json(self):
         return self._payload
 
+class FnosDiskHealthApiTests(unittest.TestCase):
+    """走飞牛开放 API 读磁盘健康（应用是非特权用户，读不了 /dev/sdX）。"""
+
+    SAMPLE = {"diskHealth": [
+        {"disk": "sda", "smartStatus": {"passed": True}, "temperature": 37,
+         "powerOnTime": 42507, "powerCycleCount": 125},
+        {"disk": "nvme0n1", "smartStatus": {"passed": False}, "temperature": 44},
+    ], "result": "succ"}
+
+    def test_parses_disk_health_list(self):
+        from unittest.mock import patch
+        from utils import fnos_platform
+
+        with patch.object(fnos_platform, "call_trimapp", return_value=self.SAMPLE):
+            out = fnos_platform.fetch_disk_health(["sda", "nvme0n1"])
+        self.assertEqual(out["sda"], {"passed": True, "temp_c": 37})
+        self.assertEqual(out["nvme0n1"], {"passed": False, "temp_c": 44})
+
+    def test_returns_empty_when_api_unavailable(self):
+        from unittest.mock import patch
+        from utils import fnos_platform
+
+        with patch.object(fnos_platform, "call_trimapp", return_value=None):
+            self.assertEqual(fnos_platform.fetch_disk_health(["sda"]), {})
+
+    def test_ignores_garbage_fields(self):
+        from unittest.mock import patch
+        from utils import fnos_platform
+
+        junk = {"diskHealth": [{"disk": "sda", "smartStatus": "unknown", "temperature": "hot"},
+                               {"no_disk": 1}, "not-a-dict"]}
+        with patch.object(fnos_platform, "call_trimapp", return_value=junk):
+            out = fnos_platform.fetch_disk_health(["sda"])
+        self.assertEqual(out["sda"], {"passed": None, "temp_c": None})
+
+    def test_merge_fills_only_missing_values(self):
+        from monitor import nas_patrol
+
+        items = [
+            {"device": "sda", "status": "--", "status_reason": "未读到", "temp_c": "--", "temp_reason": "未读到"},
+            {"device": "nvme0n1", "status": "健康", "status_reason": "", "temp_c": "33", "temp_reason": ""},
+        ]
+        nas_patrol._apply_api_disk_health(items, {
+            "sda": {"passed": True, "temp_c": 37},
+            "nvme0n1": {"passed": False, "temp_c": 44},
+        })
+        self.assertEqual(items[0]["status"], "健康")
+        self.assertEqual(items[0]["status_reason"], "")
+        self.assertEqual(items[0]["temp_c"], "37")
+        self.assertEqual(items[1]["status"], "健康", "已有的 SMART 结论不能被接口覆盖")
+        self.assertEqual(items[1]["temp_c"], "33")
+
+    def test_merge_failed_smart_becomes_bad(self):
+        from monitor import nas_patrol
+
+        items = [{"device": "sda", "status": "--", "status_reason": "", "temp_c": "--", "temp_reason": ""}]
+        nas_patrol._apply_api_disk_health(items, {"sda": {"passed": False, "temp_c": None}})
+        self.assertEqual(items[0]["status"], "异常")
+        self.assertEqual(items[0]["temp_c"], "--", "接口没给温度时保持原样")
+
+    def test_merge_handles_empty_payload(self):
+        from monitor import nas_patrol
+
+        items = [{"device": "sda", "status": "--", "status_reason": "x", "temp_c": "--", "temp_reason": "y"}]
+        nas_patrol._apply_api_disk_health(items, {})
+        self.assertEqual(items[0]["status"], "--")
+        nas_patrol._apply_api_disk_health(items, None)
+        self.assertEqual(items[0]["status"], "--")
+
+
 class DiskHealthTests(unittest.TestCase):
     """盘卡要显示健康状态；拿不到就显示 --（用户明确要求，不做取舍省略）。"""
 

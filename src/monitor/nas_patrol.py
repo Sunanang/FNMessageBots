@@ -957,6 +957,24 @@ def _upsc_list_device_names(upsc_bin: str, nut_host: Optional[str], port: int) -
     return names
 
 
+def _apply_api_disk_health(items: List[Dict[str, Any]], api_health: Dict[str, Any]) -> None:
+    """把平台接口读到的健康/温度补进 SMART 没读到的盘（就地修改，失败保持原样）。"""
+    if not isinstance(api_health, dict):
+        return
+    for row in items or []:
+        if not isinstance(row, dict):
+            continue
+        info = api_health.get(str(row.get("device") or "").strip().lower())
+        if not isinstance(info, dict):
+            continue
+        if str(row.get("status")) in {"--", "—"} and info.get("passed") is not None:
+            row["status"] = "健康" if info["passed"] else "异常"
+            row["status_reason"] = ""
+        if str(row.get("temp_c")) in {"--", "—"} and info.get("temp_c") is not None:
+            row["temp_c"] = str(int(info["temp_c"]))
+            row["temp_reason"] = ""
+
+
 def _collect_ups_info() -> Dict[str, Any]:
     if not _nut_ups_conf_is_mounted():
         return {"present": False}
@@ -2891,6 +2909,16 @@ def _collect_disk_items() -> List[Dict[str, str]]:
                 "status_reason": health_reason,
             }
         )
+
+    # smartctl 走不通（应用是非特权用户，打不开 /dev/sdX）时，回落到飞牛平台接口
+    if any(str(row.get("status")) in {"--", "—"} for row in items):
+        try:
+            from utils.fnos_platform import fetch_disk_health
+
+            api_health = fetch_disk_health([row.get("device") for row in items])
+        except Exception:
+            api_health = {}
+        _apply_api_disk_health(items, api_health)
 
     for idx, row in enumerate(items, start=1):
         row["name"] = f"硬盘{idx}"

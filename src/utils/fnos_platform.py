@@ -158,3 +158,56 @@ def resolve_fnos_version_via_api() -> str:
         return format_fnos_version_display(env_ver)
 
     return ""
+
+
+# ---------------------------------------------------------------------------
+# 磁盘健康（走平台开放 API，无需 root、不需要能读 /dev/sdX）
+# 对应 CLI：trim-cli storage health <disk>
+# ---------------------------------------------------------------------------
+
+DISK_HEALTH_REQ = "stor.diskHealth"
+
+
+def fetch_disk_health(disks: Optional[list] = None, timeout: float = 3.0) -> Dict[str, Dict[str, Any]]:
+    """读取平台侧的磁盘健康与温度。
+
+    返回 {盘名小写: {"passed": bool|None, "temp_c": int|None}}；
+    拿不到就返回空字典，调用方保持原样，绝不猜。
+    """
+    result: Dict[str, Dict[str, Any]] = {}
+
+    def _ingest(data: Any) -> int:
+        if not data:
+            return 0
+        rows = data.get("diskHealth") if isinstance(data, dict) else data
+        if not isinstance(rows, list):
+            return 0
+        got = 0
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            dev = str(row.get("disk") or row.get("name") or "").strip().lower()
+            if not dev:
+                continue
+            smart = row.get("smartStatus")
+            passed = smart.get("passed") if isinstance(smart, dict) else None
+            temp = row.get("temperature")
+            result[dev] = {
+                "passed": passed if isinstance(passed, bool) else None,
+                "temp_c": temp if isinstance(temp, (int, float)) else None,
+            }
+            got += 1
+        return got
+
+    # 逐块查；不同版本参数名可能是 disk / name，两种都试一次
+    for dev in (disks or []):
+        name = str(dev or "").strip().lower()
+        if not name:
+            continue
+        for payload in ({"disk": name}, {"name": name}):
+            if _ingest(call_trimapp(DISK_HEALTH_REQ, payload, timeout=timeout)):
+                break
+    # 逐块都没拿到就试一次「查全部」
+    if not result:
+        _ingest(call_trimapp(DISK_HEALTH_REQ, {}, timeout=timeout))
+    return result
