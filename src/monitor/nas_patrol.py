@@ -2900,6 +2900,41 @@ def _collect_disk_items() -> List[Dict[str, str]]:
     return items
 
 
+def _collect_volumes(limit: int = 4) -> List[Dict[str, Any]]:
+    """采集存储空间（/vol1、/vol2…）的总量、剩余与使用率。
+
+    只认形如 /volN 的挂载点：docker overlay 的 /vol1/docker/overlay2/... 会被这条正则排除。
+    拿不到就返回空列表，卡片上整段不画。
+    """
+    out: List[Dict[str, Any]] = []
+    if psutil is None:
+        return out
+    pattern = re.compile(r"^/vol\d+$")
+    seen = set()
+    try:
+        for part in psutil.disk_partitions(all=False):
+            mount = str(part.mountpoint or "")
+            if not pattern.match(mount) or mount in seen:
+                continue
+            try:
+                usage = psutil.disk_usage(mount)
+            except OSError:
+                continue
+            if usage.total <= 0:
+                continue
+            seen.add(mount)
+            out.append({
+                "name": mount,
+                "total_gb": round(usage.total / 1024 ** 3, 1),
+                "free_gb": round(usage.free / 1024 ** 3, 1),
+                "used_pct": round(usage.percent),
+            })
+    except Exception:
+        return out
+    out.sort(key=lambda item: item["name"])
+    return out[:limit]
+
+
 def _collect_patrol_payload(_cfg: Any, _state: Dict[str, Any]) -> Dict[str, Any]:
     cfg = _cfg if _cfg is not None else _PatrolCfgEmpty()
     cpu_pct, mem_pct, disk_free_gb = _cpu_mem_disk()
@@ -2920,6 +2955,7 @@ def _collect_patrol_payload(_cfg: Any, _state: Dict[str, Any]) -> Dict[str, Any]
     startup_time = _fmt_boot_time(boot_ts) if boot_ts > 0 else "--"
     ups = _collect_ups_info()
     disks = _collect_disk_items()
+    volumes = _collect_volumes()
     # 汇总盘温：取已采集物理盘温度的最高值（比单一传感器回退更贴近实况）
     disk_temps: List[float] = []
     for d in disks:
@@ -2974,6 +3010,7 @@ def _collect_patrol_payload(_cfg: Any, _state: Dict[str, Any]) -> Dict[str, Any]
         "startup_time": startup_time,
         "ups": ups,
         "disks": disks,
+        "volumes": volumes,
         "cpu_percent": cpu_pct,
         "cpu_temp_c": cpu_temp,
         "mem_percent": mem_pct,

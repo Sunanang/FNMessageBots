@@ -104,6 +104,47 @@ class _Resp:
     def json(self):
         return self._payload
 
+class VolumeTests(unittest.TestCase):
+    """存储空间：总容量 + 剩余 + 使用率进度条。"""
+
+    def test_volumes_render_and_feed_tile_bar(self):
+        payload = dict(
+            hostname="NAS", cpu_percent=23.0,
+            volumes=[
+                {"name": "/vol3", "total_gb": 11175.9, "free_gb": 6924.7, "used_pct": 38},
+                {"name": "/vol1", "total_gb": 138.3, "free_gb": 53.5, "used_pct": 61},
+            ])
+        png = card_renderer.render_patrol_card_full(payload)
+        self.assertIsNotNone(png)
+        self.assertLess(len(png), 300 * 1024)
+
+    def test_capacity_formatting(self):
+        self.assertEqual(card_renderer._fmt_capacity(11175.9), "10.9 TB")
+        self.assertEqual(card_renderer._fmt_capacity(138.3), "138 GB")
+
+    def test_collect_volumes_filters_overlay_and_boot(self):
+        """只认 /volN：docker overlay 与 /boot 必须被排除。"""
+        from unittest.mock import MagicMock
+        from types import SimpleNamespace
+        from monitor import nas_patrol
+
+        parts = [
+            SimpleNamespace(mountpoint="/vol1", device="/dev/md0"),
+            SimpleNamespace(mountpoint="/vol1/docker/overlay2/abc/merged", device="overlay"),
+            SimpleNamespace(mountpoint="/boot", device="/dev/sda1"),
+            SimpleNamespace(mountpoint="/vol3", device="/dev/md1"),
+        ]
+        usage = {"/vol1": SimpleNamespace(total=1 * 1024 ** 3, free=0.4 * 1024 ** 3, percent=60),
+                 "/vol3": SimpleNamespace(total=10 * 1024 ** 3, free=6 * 1024 ** 3, percent=40)}
+        fake_psutil = MagicMock()
+        fake_psutil.disk_partitions.return_value = parts
+        fake_psutil.disk_usage.side_effect = lambda m: usage[m]
+        with patch.object(nas_patrol, "psutil", fake_psutil):
+            vols = nas_patrol._collect_volumes()
+        self.assertEqual([v["name"] for v in vols], ["/vol1", "/vol3"])
+        self.assertEqual(vols[0]["used_pct"], 60)
+
+
 class ThemeFollowsUiTests(unittest.TestCase):
     """配图风格必须跟主页顶部的浅色/深色切换一致（值存在 ui_preferences.json）。"""
 

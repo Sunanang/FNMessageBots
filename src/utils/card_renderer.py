@@ -261,6 +261,17 @@ def _text_height(draw, size: int, sample: str = "Ag0") -> int:
     return box[3] - box[1]
 
 
+def _fmt_capacity(gb: float) -> str:
+    """1024 以上按 TB 显示，保留一位小数。"""
+    try:
+        value = float(gb)
+    except (TypeError, ValueError):
+        return "—"
+    if value >= 1024:
+        return f"{value / 1024:.1f} TB"
+    return f"{value:.0f} GB"
+
+
 def _level(pal, pct: float):
     if pct >= 90:
         return pal["bad_bg"], pal["bad_fg"]
@@ -351,7 +362,16 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
             cells.append(("内存", f"{float(p['mem_percent']):.0f}", "%", float(p["mem_percent"])))
         if have("cpu_temp_c"):
             cells.append(("CPU 温度", f"{float(p['cpu_temp_c']):.0f}", "°C", min(100.0, float(p["cpu_temp_c"]))))
-        if have("disk_free_gb"):
+        volumes = [v for v in (p.get("volumes") or []) if isinstance(v, dict)][:4]
+        if volumes:
+            # 有存储空间明细时，余量块按「总量-剩余」算使用率，这样进度条才有意义
+            total_gb = sum(float(v.get("total_gb") or 0) for v in volumes)
+            free_gb = sum(float(v.get("free_gb") or 0) for v in volumes)
+            if total_gb > 0:
+                used_pct = max(0.0, min(100.0, (1 - free_gb / total_gb) * 100))
+                text = _fmt_capacity(free_gb)
+                cells.append(("磁盘余量", text.split()[0], text.split()[1], used_pct))
+        if have("disk_free_gb") and not volumes:
             free = float(p["disk_free_gb"])
             cells.append(("磁盘余量", f"{free / 1024:.1f}" if free >= 1024 else f"{free:.0f}",
                           "TB" if free >= 1024 else "GB", None))
@@ -430,6 +450,7 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
         cell_h = (CELL_PAD * 2 + _text_height(probe, CELL_LABEL_SIZE) + GAP_LABEL_VALUE
                   + _text_height(probe, CELL_VALUE_SIZE) + GAP_VALUE_BAR + CELL_BAR_H)
         chip_h = PANEL_PAD * 2 + _text_height(probe, 26) + 6 + _text_height(probe, 22)
+        vol_row_h = _text_height(probe, 28) + 10 + CELL_BAR_H + 26
         cell_rows = (len(cells) + 1) // 2 if cells else 0
 
         body = 0
@@ -437,6 +458,8 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
             body += cell_rows * cell_h + (cell_rows - 1) * GAP + 32
         if pairs:
             body += 44 + pair_rows * PANEL_H + (pair_rows - 1) * ROW_GAP + SEC_GAP
+        if volumes:
+            body += 44 + len(volumes) * vol_row_h + SEC_GAP
         if chips:
             body += 44 + chip_rows * chip_h + (chip_rows - 1) * ROW_GAP + SEC_GAP
         if ups_left:
@@ -498,6 +521,25 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
                 _panel(d, pal, PAD + c * (cell_w + GAP), y + r * (PANEL_H + ROW_GAP),
                        full_w if solo else cell_w, PANEL_H, label, value, accent)
             y += pair_rows * PANEL_H + (pair_rows - 1) * ROW_GAP + SEC_GAP
+
+        if volumes:
+            y = _section(d, pal, y, "存储空间", f"共 {len(volumes)} 个")
+            bar_w = CARD_W - PAD * 2
+            for vol in volumes:
+                used_pct = max(0.0, min(100.0, float(vol.get("used_pct") or 0)))
+                label = str(vol.get("name") or "存储")
+                right = (f"{used_pct:.0f}% · 余 {_fmt_capacity(vol.get('free_gb'))}"
+                         f" / 共 {_fmt_capacity(vol.get('total_gb'))}")
+                d.text((PAD, y), label, font=_font(28), fill=pal["ink"])
+                d.text((CARD_W - PAD, y + 2), right, font=_font(24), fill=pal["ink3"], anchor="ra")
+                bar_y = y + 40
+                d.rounded_rectangle((PAD, bar_y, PAD + bar_w, bar_y + CELL_BAR_H), radius=6,
+                                    fill=pal["track"])
+                inner = int(bar_w * used_pct / 100)
+                if inner > 12:
+                    d.rounded_rectangle((PAD, bar_y, PAD + inner, bar_y + CELL_BAR_H),
+                                        radius=6, fill=_bar_color(pal, used_pct))
+                y += vol_row_h
 
         if chips:
             y = _section(d, pal, y, "磁盘", f"共 {len(disks)} 块" if disks else "")
