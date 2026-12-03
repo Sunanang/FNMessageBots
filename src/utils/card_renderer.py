@@ -458,10 +458,15 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
             body += cell_rows * cell_h + (cell_rows - 1) * GAP + 32
         if pairs:
             body += 44 + pair_rows * PANEL_H + (pair_rows - 1) * ROW_GAP + SEC_GAP
-        if volumes:
-            body += 44 + len(volumes) * vol_row_h + SEC_GAP
-        if chips:
-            body += 44 + chip_rows * chip_h + (chip_rows - 1) * ROW_GAP + SEC_GAP
+        if volumes or chips:
+            body += 44
+            if volumes:
+                body += len(volumes) * vol_row_h
+            if volumes and chips:
+                body += 12
+            if chips:
+                body += chip_rows * chip_h + (chip_rows - 1) * ROW_GAP
+            body += SEC_GAP
         if ups_left:
             body += 44 + 88 + SEC_GAP
         header_h = 176
@@ -522,33 +527,40 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
                        full_w if solo else cell_w, PANEL_H, label, value, accent)
             y += pair_rows * PANEL_H + (pair_rows - 1) * ROW_GAP + SEC_GAP
 
-        if volumes:
-            y = _section(d, pal, y, "存储空间", f"共 {len(volumes)} 个")
-            bar_w = CARD_W - PAD * 2
-            for vol in volumes:
-                used_pct = max(0.0, min(100.0, float(vol.get("used_pct") or 0)))
-                label = str(vol.get("name") or "存储")
-                right = (f"{used_pct:.0f}% · 余 {_fmt_capacity(vol.get('free_gb'))}"
-                         f" / 共 {_fmt_capacity(vol.get('total_gb'))}")
-                d.text((PAD, y), label, font=_font(28), fill=pal["ink"])
-                d.text((CARD_W - PAD, y + 2), right, font=_font(24), fill=pal["ink3"], anchor="ra")
-                bar_y = y + 40
-                d.rounded_rectangle((PAD, bar_y, PAD + bar_w, bar_y + CELL_BAR_H), radius=6,
-                                    fill=pal["track"])
-                inner = int(bar_w * used_pct / 100)
-                if inner > 12:
-                    d.rounded_rectangle((PAD, bar_y, PAD + inner, bar_y + CELL_BAR_H),
-                                        radius=6, fill=_bar_color(pal, used_pct))
-                y += vol_row_h
-
-        if chips:
-            y = _section(d, pal, y, "磁盘", f"共 {len(disks)} 块" if disks else "")
-            chip_w = (CARD_W - PAD * 2 - GAP) // 2
-            for idx, (name, meta, hot) in enumerate(chips):
-                r, c = divmod(idx, 2)
-                _chip(d, pal, PAD + c * (chip_w + GAP), y + r * (chip_h + ROW_GAP),
-                      chip_w, chip_h, name, meta, hot)
-            y += chip_rows * chip_h + (chip_rows - 1) * ROW_GAP + SEC_GAP
+        if volumes or chips:
+            bits = []
+            if volumes:
+                bits.append(f"{len(volumes)} 个空间")
+            if disks:
+                bits.append(f"{len(disks)} 块盘")
+            y = _section(d, pal, y, "存储", " · ".join(bits))
+            if volumes:
+                bar_w = CARD_W - PAD * 2
+                for vol in volumes:
+                    used_pct = max(0.0, min(100.0, float(vol.get("used_pct") or 0)))
+                    label = str(vol.get("name") or "存储")
+                    right = (f"{used_pct:.0f}% · 余 {_fmt_capacity(vol.get('free_gb'))}"
+                             f" / 共 {_fmt_capacity(vol.get('total_gb'))}")
+                    d.text((PAD, y), label, font=_font(28), fill=pal["ink"])
+                    d.text((CARD_W - PAD, y + 2), right, font=_font(24), fill=pal["ink3"], anchor="ra")
+                    bar_y = y + 40
+                    d.rounded_rectangle((PAD, bar_y, PAD + bar_w, bar_y + CELL_BAR_H), radius=6,
+                                        fill=pal["track"])
+                    inner = int(bar_w * used_pct / 100)
+                    if inner > 12:
+                        d.rounded_rectangle((PAD, bar_y, PAD + inner, bar_y + CELL_BAR_H),
+                                            radius=6, fill=_bar_color(pal, used_pct))
+                    y += vol_row_h
+            if volumes and chips:
+                y += 12
+            if chips:
+                chip_w = (CARD_W - PAD * 2 - GAP) // 2
+                for idx, (name, meta, hot) in enumerate(chips):
+                    r, c = divmod(idx, 2)
+                    _chip(d, pal, PAD + c * (chip_w + GAP), y + r * (chip_h + ROW_GAP),
+                          chip_w, chip_h, name, meta, hot)
+                y += chip_rows * chip_h + (chip_rows - 1) * ROW_GAP
+            y += SEC_GAP
 
         if ups_left:
             y = _section(d, pal, y, "UPS")
