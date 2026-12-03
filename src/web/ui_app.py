@@ -600,6 +600,7 @@ def create_app(on_config_saved=None) -> Flask:
             "dnd_start_time": (raw.get("dnd_start_time") or "22:00").strip(),
             "dnd_end_time": (raw.get("dnd_end_time") or "07:00").strip(),
             "card_image_enabled": as_bool(raw.get("card_image_enabled", False), False),
+            "system_update_check_enabled": as_bool(raw.get("system_update_check_enabled", False), False),
             "startup_quiet_enabled": as_bool(raw.get("startup_quiet_enabled", False), False),
             "startup_quiet_seconds": clamp_startup_quiet_seconds(raw.get("startup_quiet_seconds", 180)),
             "startup_quiet_keep_urgent": as_bool(raw.get("startup_quiet_keep_urgent", True), True),
@@ -654,6 +655,7 @@ def create_app(on_config_saved=None) -> Flask:
         dnd_end_time = (payload.get("dnd_end_time") or "07:00").strip()
         poll_batch_summary_enabled = as_bool(payload.get("poll_batch_summary_enabled", False), False)
         card_image_enabled = as_bool(payload.get("card_image_enabled", False), False)
+        system_update_check_enabled = as_bool(payload.get("system_update_check_enabled", False), False)
         startup_quiet_enabled = as_bool(payload.get("startup_quiet_enabled", False), False)
         raw_quiet_seconds = payload.get("startup_quiet_seconds", 180)
         try:
@@ -811,6 +813,7 @@ def create_app(on_config_saved=None) -> Flask:
                 "dnd_end_time": dnd_end_time,
                 "poll_batch_summary_enabled": poll_batch_summary_enabled,
                 "card_image_enabled": card_image_enabled,
+                "system_update_check_enabled": system_update_check_enabled,
                 "startup_quiet_enabled": startup_quiet_enabled,
                 "startup_quiet_seconds": startup_quiet_seconds,
                 "startup_quiet_keep_urgent": startup_quiet_keep_urgent,

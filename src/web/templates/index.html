@@ -1312,6 +1312,11 @@
             <span>巡检推送配图</span>
           </div>
           <div class="field-helper">每天那条巡检除了文字，再发一张健康面板图（企业微信专属；其它渠道暂不支持图片，未配置企业微信时自动只发文字）。</div>
+          <div class="field-label" style="display: flex; align-items: center; gap: 8px; margin: 12px 0 8px;">
+            <input type="checkbox" id="input-system-update-check" />
+            <span>巡检时检查系统更新</span>
+          </div>
+          <div class="field-helper">开启后巡检会向飞牛官方更新清单查询一次（不需要登录、不外发任何数据），卡片上显示「有新版 x.x.xxxx」或「已是最新」；查询失败则不显示这一项。</div>
         </div>
         <div class="startup-quiet-section" style="margin-top: 16px; padding-top: 16px; border-top: 1px solid #e5e7eb;">
           <div class="field-label" style="display: flex; align-items: center; gap: 8px; margin-bottom: 8px;">
@@ -2658,6 +2663,7 @@
         dnd_start_time: document.getElementById("input-dnd-start").value || "22:00",
         dnd_end_time: document.getElementById("input-dnd-end").value || "07:00",
         card_image_enabled: document.getElementById("input-card-image-enabled").checked,
+        system_update_check_enabled: document.getElementById("input-system-update-check").checked,
         startup_quiet_enabled: document.getElementById("input-startup-quiet-enabled").checked,
         startup_quiet_seconds: (function () {
           const n = parseInt(document.getElementById("input-startup-quiet-seconds").value, 10);
@@ -3204,6 +3210,7 @@
         };
 
         document.getElementById("input-card-image-enabled").checked = !!data.card_image_enabled;
+        document.getElementById("input-system-update-check").checked = !!data.system_update_check_enabled;
         const quietEnabled = !!data.startup_quiet_enabled;
         document.getElementById("input-startup-quiet-enabled").checked = quietEnabled;
         document.getElementById("input-startup-quiet-seconds").value = data.startup_quiet_seconds || 180;

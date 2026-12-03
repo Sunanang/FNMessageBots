@@ -105,6 +105,7 @@ class Config:
 
     # 启动静默期（开启后应用启动/开机后的一段时间内只记录不推送，结束时汇总为一条）
     card_image_enabled: bool = False
+    system_update_check_enabled: bool = False
     startup_quiet_enabled: bool = False
     startup_quiet_seconds: int = STARTUP_QUIET_DEFAULT_SECONDS  # 30–1800 秒
     # 登录、SSH、UPS、磁盘错误、应用崩溃这类安全事件在静默期内照常实时推送

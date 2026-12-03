@@ -282,7 +282,11 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
         # has_update 可能是 True/False，也可能是采集层返回的说明字符串（如「不检查」）；
         # 只有明确的布尔值才画这一行，字符串一律不猜。
         if isinstance(p.get("has_update"), bool):
-            pairs.append(("系统更新", "有可用更新" if p.get("has_update") else "已是最新"))
+            if p.get("has_update"):
+                latest = str(p.get("update_latest") or "").strip()
+                pairs.append(("系统更新", f"有新版 {latest}" if latest else "有可用更新"))
+            else:
+                pairs.append(("系统更新", "已是最新"))
         pair_rows = (len(pairs) + 1) // 2
 
         # 磁盘

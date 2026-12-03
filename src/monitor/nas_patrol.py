@@ -834,9 +834,24 @@ def _fnos_trim_version_stream_dpkg_status(path: Path, max_read_bytes: int = 64 *
     return ""
 
 
-def _read_update_status() -> str:
-    """按用户要求关闭更新检查。"""
-    return "不检查"
+def _read_update_status(enabled: bool = False) -> tuple:
+    """查询是否有系统更新。
+
+    enabled=False（默认）时不联网，直接返回 ("不检查", "")；
+    enabled=True 时请求官方更新清单，返回 (True/False/None, 最新版本号)。
+    任何异常都返回 (None, "")，绝不猜。
+    """
+    if not enabled:
+        return ("不检查", "")
+    try:
+        from utils.system_update import check as _check_update
+
+        result = _check_update()
+        if result.get("status") != "ok":
+            return (None, "")
+        return (bool(result.get("has_update")), str(result.get("latest") or ""))
+    except Exception:
+        return (None, "")
 
 
 def _nut_ups_conf_is_mounted() -> bool:
@@ -2897,7 +2912,9 @@ def _collect_patrol_payload(_cfg: Any, _state: Dict[str, Any]) -> Dict[str, Any]
     wan_ip = _pick_wan_ip()
     system_version = _read_system_version()
     fnos_version = _read_fnos_version(log_hint_v)
-    has_update = _read_update_status()
+    has_update, update_latest = _read_update_status(
+        bool(getattr(_cfg, "system_update_check_enabled", False))
+    )
     boot_ts = psutil.boot_time() if psutil else 0.0
     uptime = _fmt_uptime(time.time() - boot_ts) if boot_ts > 0 else "--"
     startup_time = _fmt_boot_time(boot_ts) if boot_ts > 0 else "--"
@@ -2952,6 +2969,7 @@ def _collect_patrol_payload(_cfg: Any, _state: Dict[str, Any]) -> Dict[str, Any]
         "system_version": system_version,
         "fnos_version": fnos_version,
         "has_update": has_update,
+        "update_latest": update_latest,
         "uptime_text": uptime,
         "startup_time": startup_time,
         "ups": ups,
