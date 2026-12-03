@@ -257,6 +257,25 @@ def test_empty_title_keeps_body_with_official_title_fallback():
     assert "登录" in msg.title or "飞牛NAS" in msg.title
 
 
+def test_ups_context_prefers_power_status():
+    """巡检采集产出 power_status；模板变量不能只读旧字段 status。"""
+    ctx = build_context(
+        "NasPatrolReport",
+        {"ups": {"present": True, "power_status": "电池供电", "device": "APC"}},
+        timestamp="t",
+    )
+    assert ctx["status_text"] == "电池供电"
+
+
+def test_ups_context_enriches_alarm_from_status():
+    ctx = build_context(
+        "NasPatrolReport",
+        {"ups": {"present": True, "power_status": "市电供电", "status": "OL ALARM"}},
+        timestamp="t",
+    )
+    assert ctx["status_text"] == "市电供电/告警"
+
+
 def test_category_header_drawer_locks_family_scope():
     """组标题入口只能编辑本类：不得出现「仅本事件」，保存/恢复/试发都按本类处理。"""
     from pathlib import Path

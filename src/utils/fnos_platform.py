@@ -168,6 +168,14 @@ def resolve_fnos_version_via_api() -> str:
 DISK_HEALTH_REQ = "stor.diskHealth"
 
 
+def normalize_disk_name(name: Any) -> str:
+    """统一盘名键：去空白、小写、去掉 /dev/ 前缀，避免 API 与巡检对不上。"""
+    s = str(name or "").strip().lower()
+    if s.startswith("/dev/"):
+        s = s[5:]
+    return s
+
+
 def fetch_disk_health(disks: Optional[list] = None, timeout: float = 3.0) -> Dict[str, Dict[str, Any]]:
     """读取平台侧的磁盘健康与温度。
 
@@ -186,7 +194,7 @@ def fetch_disk_health(disks: Optional[list] = None, timeout: float = 3.0) -> Dic
         for row in rows:
             if not isinstance(row, dict):
                 continue
-            dev = str(row.get("disk") or row.get("name") or "").strip().lower()
+            dev = normalize_disk_name(row.get("disk") or row.get("name") or "")
             if not dev:
                 continue
             smart = row.get("smartStatus")
@@ -200,14 +208,16 @@ def fetch_disk_health(disks: Optional[list] = None, timeout: float = 3.0) -> Dic
         return got
 
     # 逐块查；不同版本参数名可能是 disk / name，两种都试一次
+    wanted = set()
     for dev in (disks or []):
-        name = str(dev or "").strip().lower()
+        name = normalize_disk_name(dev)
         if not name:
             continue
+        wanted.add(name)
         for payload in ({"disk": name}, {"name": name}):
             if _ingest(call_trimapp(DISK_HEALTH_REQ, payload, timeout=timeout)):
                 break
-    # 逐块都没拿到就试一次「查全部」
-    if not result:
+    # 全空，或只回填了部分盘：再试一次「查全部」，补上漏掉的
+    if not result or (wanted and wanted - set(result.keys())):
         _ingest(call_trimapp(DISK_HEALTH_REQ, {}, timeout=timeout))
     return result

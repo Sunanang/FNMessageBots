@@ -1063,7 +1063,9 @@ class UnifiedNotifier:
         try:
             from utils import card_renderer
 
-            version = str(getattr(self.config, "app_version", "") or "")
+            from utils.app_info import get_app_version
+
+            version = get_app_version()
             # 配图风格跟主页顶部那个浅色/深色切换保持一致（值存在 ui_preferences.json）
             try:
                 from web.ui_preferences import current_theme

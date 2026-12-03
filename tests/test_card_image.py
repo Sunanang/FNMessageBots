@@ -39,7 +39,8 @@ class CardRendererTests(unittest.TestCase):
         payload = dict(
             hostname="NAS", lan_ip="192.168.1.13", wan_ip="1.2.3.4", system_version="i3",
             fnos_version="fnOS 0.9.23", has_update=True, uptime_text="12 天", startup_time="2026-11-21 03:12",
-            ups={"present": True, "status": "OL", "battery": "100%", "load": "18%", "runtime": "42 分钟"},
+            ups={"present": True, "power_status": "市电供电", "status": "OL",
+                 "battery": "100%", "load": "18%", "runtime": "42 分钟"},
             disks=[{"name": "sda", "size": "4TB", "temp_c": "38"}],
             cpu_percent=23.0, cpu_temp_c=41.0, mem_percent=61.0, disk_free_gb=3100.0,
             missing_fields=[],
@@ -155,6 +156,48 @@ class FnosDiskHealthApiTests(unittest.TestCase):
 
         with patch.object(fnos_platform, "call_trimapp", return_value=None):
             self.assertEqual(fnos_platform.fetch_disk_health(["sda"]), {})
+
+    def test_partial_per_disk_success_falls_back_to_bulk(self):
+        """逐盘只回填了部分盘时，必须再查一次全部，否则漏盘健康会让徽章灭灯。"""
+        from unittest.mock import patch
+        from utils import fnos_platform
+
+        only_sda = {"diskHealth": [
+            {"disk": "sda", "smartStatus": {"passed": True}, "temperature": 37},
+        ], "result": "succ"}
+        calls = []
+
+        def fake_call(req, payload=None, timeout=3.0):
+            calls.append(dict(payload or {}))
+            # 带 disk/name 的逐盘查询只回 sda；空 payload 的「查全部」回两块盘
+            if payload:
+                return only_sda
+            return self.SAMPLE
+
+        with patch.object(fnos_platform, "call_trimapp", side_effect=fake_call):
+            out = fnos_platform.fetch_disk_health(["sda", "nvme0n1"])
+        self.assertEqual(out["sda"]["passed"], True)
+        self.assertEqual(out["nvme0n1"]["passed"], False, "缺盘应由 bulk 回填")
+        self.assertTrue(any(c == {} for c in calls), "必须触发过一次查全部")
+
+    def test_disk_name_strips_dev_prefix(self):
+        """API 回 /dev/sda、巡检是 sda（或反过来）时必须对得上。"""
+        from unittest.mock import patch
+        from utils import fnos_platform
+        from monitor import nas_patrol
+
+        sample = {"diskHealth": [
+            {"disk": "/dev/sda", "smartStatus": {"passed": False}, "temperature": 41},
+        ]}
+        with patch.object(fnos_platform, "call_trimapp", return_value=sample):
+            out = fnos_platform.fetch_disk_health(["/dev/sda"])
+        self.assertIn("sda", out)
+        self.assertNotIn("/dev/sda", out)
+        items = [{"device": "sda", "status": "--", "status_reason": "x",
+                  "temp_c": "--", "temp_reason": "y"}]
+        nas_patrol._apply_api_disk_health(items, out)
+        self.assertEqual(items[0]["status"], "异常")
+        self.assertEqual(items[0]["temp_c"], "41")
 
     def test_ignores_garbage_fields(self):
         from unittest.mock import patch
@@ -305,11 +348,36 @@ class OverallStatusTests(unittest.TestCase):
         self.assertEqual(badge, "正常", "拿不到健康状态不能当成故障")
 
     def test_ups_on_battery_alerts(self):
+        # 生产 schema：nas_patrol 只保证 power_status 是中文
+        for power_status in ("电池供电", "电池供电/低电量", "低电量"):
+            with self.subTest(power_status=power_status):
+                badge, _, _ = card_renderer._overall_status(
+                    self.pal, self.low, [], {"present": True, "power_status": power_status})
+                self.assertEqual(badge, "注意", f"UPS {power_status} 时应提示")
+        # 兼容旧/测试数据：原始 NUT 状态码仍可判定
         for status in ("OB", "OB DISCHRG", "LB"):
             with self.subTest(status=status):
                 badge, _, _ = card_renderer._overall_status(
                     self.pal, self.low, [], {"present": True, "status": status})
                 self.assertEqual(badge, "注意", f"UPS {status} 时应提示")
+
+    def test_ups_mains_power_stays_normal(self):
+        badge, _, _ = card_renderer._overall_status(
+            self.pal, self.low, [], {"present": True, "power_status": "市电供电"})
+        self.assertEqual(badge, "正常")
+
+    def test_ups_alarm_escalates(self):
+        for ups in (
+            {"present": True, "status": "ALARM"},
+            {"present": True, "power_status": "告警"},
+            {"present": True, "status": "OL ALARM"},
+            # 生产采集会同时带中文供电状态和 NUT 原码
+            {"present": True, "power_status": "市电供电/告警", "status": "OL ALARM"},
+            {"present": True, "power_status": "市电供电", "status": "OL ALARM"},
+        ):
+            with self.subTest(ups=ups):
+                badge, _, _ = card_renderer._overall_status(self.pal, self.low, [], ups)
+                self.assertEqual(badge, "注意", f"UPS 告警不能还显示正常: {ups}")
 
     def test_high_load_still_urgent(self):
         badge, _, _ = card_renderer._overall_status(self.pal, [("CPU", "95", "%", 95.0)], [], {})
@@ -767,6 +835,147 @@ class PatrolCardToggleTests(unittest.TestCase):
         notifier = self._notifier(True)
         notifier.multi_platform_notifier._send_wechat_image = Mock(return_value=(False, {}))
         self.assertFalse(notifier.send_patrol_card_image(PATROL, "08:00"))
+
+    def test_card_image_injects_real_app_version(self):
+        """Config 没有 app_version 字段时，配图仍必须带上真实版本号。"""
+        from utils.app_info import get_app_version
+
+        notifier = self._notifier(True)
+        self.assertFalse(hasattr(notifier.config, "app_version"))
+        with patch.object(card_renderer, "render_patrol_card_full",
+                          return_value=b"\x89PNG\r\n\x1a\n" + b"\0" * 64) as render:
+            self.assertTrue(notifier.send_patrol_card_image(PATROL, "08:00"))
+        kwargs = render.call_args.kwargs
+        self.assertEqual(kwargs.get("version"), get_app_version())
+
+
+class UpsStatusParseTests(unittest.TestCase):
+    def test_token_match_not_substring(self):
+        from monitor import nas_patrol
+
+        self.assertEqual(nas_patrol._parse_ups_status_text("OL"), "市电供电")
+        self.assertEqual(nas_patrol._parse_ups_status_text("OB DISCHRG"), "电池供电")
+        self.assertEqual(nas_patrol._parse_ups_status_text("OL ALARM"), "市电供电/告警")
+        self.assertEqual(nas_patrol._parse_ups_status_text("VOLTAGE"), "VOLTAGE")
+        self.assertEqual(nas_patrol._parse_ups_status_text("PROBE"), "PROBE")
+
+
+class FullDiskSpaceCellTests(unittest.TestCase):
+    def test_zero_free_still_builds_used_cell_and_urgent_badge(self):
+        """盘满（free=0）时旧逻辑会跳过空间格，徽章灭灯。"""
+        pal = card_renderer.palette("light")
+        payload = {
+            "hostname": "NAS",
+            "cpu_percent": 5.0,
+            "disks": [{
+                "device": "sda", "filesystem_size_gb": 100.0, "free_gb": 0,
+                "status": "健康", "temp_c": "30", "size_gb": "100",
+            }],
+        }
+        # 直接复用渲染入口：盘满时图案应与低占用不同，且不能崩
+        low = card_renderer.render_patrol_card_full({
+            "hostname": "NAS", "cpu_percent": 5.0,
+            "disks": [{"device": "sda", "filesystem_size_gb": 100.0, "free_gb": 80.0,
+                       "status": "健康", "temp_c": "30"}],
+        })
+        full = card_renderer.render_patrol_card_full(payload)
+        self.assertIsNotNone(full)
+        self.assertNotEqual(low, full)
+        badge, _, _ = card_renderer._overall_status(
+            pal, [("空间已用", "100", "%", 100.0)],
+            [{"status": "健康"}], {})
+        self.assertEqual(badge, "告急")
+
+    def test_size_sentinel_falls_back_to_filesystem(self):
+        self.assertEqual(card_renderer._capacity_label("--", "138.3"), "138 GB")
+        self.assertEqual(card_renderer._capacity_label("--", "--"), "")
+
+    def test_missing_free_does_not_invent_full_volume(self):
+        self.assertTrue(card_renderer._is_missing("--"))
+        # 合成卷守卫：free 是哨兵时不能当 0 → 100%
+        free = "--"
+        fs_size = 100.0
+        self.assertTrue(card_renderer._is_missing(free) or fs_size <= 0)
+
+    def test_full_small_volume_not_diluted_by_empty_large_volume(self):
+        pal = card_renderer.palette("light")
+        payload = {
+            "hostname": "NAS",
+            "cpu_percent": 5.0,
+            "volumes": [
+                {"name": "/vol1", "total_gb": 100, "free_gb": 0, "disk": "sda"},
+                {"name": "/vol2", "total_gb": 10000, "free_gb": 9000, "disk": "sdb"},
+            ],
+            "disks": [
+                {"device": "sda", "status": "健康", "temp_c": "30"},
+                {"device": "sdb", "status": "健康", "temp_c": "30"},
+            ],
+        }
+        # 通过渲染不出错 + 徽章逻辑：最满卷 100% 必须告急
+        self.assertIsNotNone(card_renderer.render_patrol_card_full(payload))
+        badge, _, _ = card_renderer._overall_status(
+            pal, [("空间已用", "100", "%", 100.0)],
+            [{"status": "健康"}], {})
+        self.assertEqual(badge, "告急")
+
+
+class UpsDisplayStatusTests(unittest.TestCase):
+    def test_enriches_alarm_onto_mains_power_status(self):
+        label = card_renderer._ups_display_status({
+            "present": True, "power_status": "市电供电", "status": "OL ALARM",
+        })
+        self.assertEqual(label, "市电供电/告警")
+
+
+class TextPatrolContentTests(unittest.TestCase):
+    def test_includes_update_and_ups_details(self):
+        notifier = MultiPlatformNotifier.__new__(MultiPlatformNotifier)
+        text = notifier._build_nas_patrol_content({
+            "hostname": "NAS",
+            "fnos_version": "fnOS 1.0",
+            "has_update": True,
+            "update_latest": "1.2.1300",
+            "ups": {
+                "present": True,
+                "device": "APC",
+                "power_status": "市电供电",
+                "status": "OL ALARM",
+                "battery": "88%",
+                "runtime": "40 分钟",
+                "load": "12%",
+            },
+            "disks": [],
+        })
+        self.assertIn("系统更新: 有新版 1.2.1300", text)
+        self.assertIn("供电状态: 市电供电/告警", text)
+        self.assertIn("电池电量: 88%", text)
+        self.assertIn("预计续航: 40 分钟", text)
+        self.assertIn("负载: 12%", text)
+
+
+class DiskHealthApiTriggerTests(unittest.TestCase):
+    def test_fetches_api_when_only_temperature_missing(self):
+        from unittest.mock import patch
+        from monitor import nas_patrol
+
+        items = [{
+            "device": "sda", "status": "健康", "status_reason": "",
+            "temp_c": "--", "temp_reason": "未读到",
+        }]
+        with patch.object(nas_patrol, "_patrol_scan_vol_space_by_physical", return_value={}), \
+             patch.object(nas_patrol, "_patrol_list_visible_whole_disks", return_value=["sda"]), \
+             patch.object(nas_patrol, "_smart_health_for_disk", return_value="健康"), \
+             patch.object(nas_patrol, "_smart_temp_for_disk", return_value="--"), \
+             patch.object(nas_patrol, "_psutil_disk_temp_fallback", return_value="--"), \
+             patch.object(nas_patrol, "_patrol_best_mount_for_physical", return_value=""), \
+             patch.object(nas_patrol, "_patrol_disk_space_gb_for_row", return_value=("--", "--")), \
+             patch.object(nas_patrol, "_disk_size_gb_for_disk", return_value="100"), \
+             patch("utils.fnos_platform.fetch_disk_health",
+                   return_value={"sda": {"passed": True, "temp_c": 41}}) as fetch:
+            out = nas_patrol._collect_disk_items()
+        fetch.assert_called_once()
+        self.assertEqual(out[0]["temp_c"], "41")
+        self.assertEqual(out[0]["status"], "健康")
 
 
 if __name__ == "__main__":

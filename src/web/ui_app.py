@@ -97,6 +97,7 @@ from web.session_service import delete_all_sessions as _delete_all_sessions
 from web.access_diagnostics import collect_access_warnings as _collect_external_db_access_warnings
 from web.access_diagnostics import warning_messages
 from web.ui_preferences import load_preferences, save_theme
+from utils.app_info import get_app_version
 
 # 配置页密码：会话空闲超时（秒），超时后需重新输入密码
 SESSION_IDLE_SECONDS = 15 * 60
@@ -586,7 +587,7 @@ def create_app(on_config_saved=None) -> Flask:
         data = {
             "title": "FnMessageBot",
             "subtitle": "飞牛日志消息推送机器人",
-            "version": "2.10.2",
+            "version": get_app_version(),
             "web_password_enabled": _password_enabled(),
             "events_by_category": events_by_category,
             "third_party_events_by_category": third_party_events_by_category,
@@ -1041,7 +1042,7 @@ def create_app(on_config_saved=None) -> Flask:
                 content,
                 {
                     "hostname": socket.gethostname(),
-                    "version": "2.10.2",
+                    "version": get_app_version(),
                 },
             )
             ok = out.get("success", False) if isinstance(out, dict) else bool(out)

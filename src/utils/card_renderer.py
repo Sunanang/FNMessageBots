@@ -249,10 +249,19 @@ def _clip(draw, text, font, max_w: float) -> str:
     return (s + "…") if s else ""
 
 
+def _is_missing(value) -> bool:
+    """采集层常用 --/— 表示拿不到；不能当成 0。"""
+    if value is None:
+        return True
+    if isinstance(value, str) and value.strip() in {"", "--", "—"}:
+        return True
+    return False
+
+
 def _as_float(value, default: float = 0.0) -> float:
     """把可能是数字/字符串/None 的值转成 float；拿不到就返回默认值，绝不抛。"""
     try:
-        if value is None or value == "":
+        if _is_missing(value):
             return default
         return float(value)
     except (TypeError, ValueError):
@@ -268,6 +277,50 @@ def _fmt_capacity(gb: float) -> str:
     if value >= 1024:
         return f"{value / 1024:.1f} TB"
     return f"{value:.0f} GB"
+
+
+def _capacity_label(*candidates) -> str:
+    """按候选顺序取第一个有效容量；哨兵 -- 跳过，避免画成 0 GB。"""
+    for raw in candidates:
+        if _is_missing(raw):
+            continue
+        try:
+            return _fmt_capacity(float(raw))
+        except (TypeError, ValueError):
+            text = str(raw).strip()
+            if text:
+                return text
+    return ""
+
+
+def _ups_display_status(ups: Dict[str, Any]) -> str:
+    """UPS 文案：优先中文 power_status，并用 status 原码补上告警等遗漏。"""
+    power = str(ups.get("power_status") or "").strip()
+    status = str(ups.get("status") or "").strip()
+    tokens = {
+        t for t in f"{power} {status}".upper().replace("/", " ").replace(",", " ").split() if t
+    }
+    if power:
+        if tokens & {"ALARM"} and "告警" not in power:
+            return f"{power}/告警"
+        return power
+    if status:
+        mapped = _UPS_STATUS_CN.get(status.upper())
+        if mapped:
+            return mapped
+        parts: List[str] = []
+        if "OB" in tokens:
+            parts.append("电池供电")
+        if "OL" in tokens:
+            parts.append("市电供电")
+        if "LB" in tokens:
+            parts.append("低电量")
+        if "ALARM" in tokens:
+            parts.append("告警")
+        if "DISCHRG" in tokens and "电池供电" not in parts:
+            parts.append("放电中")
+        return "/".join(parts) if parts else status
+    return "已接入"
 
 
 def _level(pal, pct: float):
@@ -366,10 +419,17 @@ def _overall_status(pal, cells, disks, ups) -> Tuple[str, str, str]:
         elif text == "警告":
             worst = max(worst, 80.0)
     if (ups or {}).get("present"):
-        raw = str(ups.get("status") or "").upper()
-        tokens = {t for t in raw.replace("/", " ").replace(",", " ").split() if t}
-        cn = _UPS_STATUS_CN.get(raw, raw)
-        if "电池供电" in cn or "放电中" in cn or tokens & {"OB", "DISCHRG", "LB"}:
+        # 生产采集：power_status 中文 + status NUT 原码；两处都要看，避免 OL ALARM
+        # 被译成「市电供电」后丢掉 ALARM
+        power = str(ups.get("power_status") or "").strip()
+        status = str(ups.get("status") or "").strip()
+        raw = power or status
+        tokens = {
+            t for t in f"{power} {status}".upper().replace("/", " ").replace(",", " ").split() if t
+        }
+        cn = _UPS_STATUS_CN.get(raw.upper(), raw)
+        if ("电池供电" in cn or "放电中" in cn or "低电量" in cn or "告警" in cn
+                or tokens & {"OB", "DISCHRG", "LB", "ALARM"}):
             worst = max(worst, 85.0)
     badge = "正常" if worst < 75 else ("注意" if worst < 90 else "告急")
     bg, fg = _level(pal, worst)
@@ -476,24 +536,41 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
         if temp_v >= 0:
             cells.append(("CPU 温度", f"{temp_v:.0f}", "°C", min(100.0, temp_v)))
         if volumes:
-            total_gb = sum(_as_float(v.get("total_gb")) for v in volumes)
-            free_gb = sum(_as_float(v.get("free_gb")) for v in volumes)
-            if total_gb > 0:
-                used_pct = max(0.0, min(100.0, (1 - free_gb / total_gb) * 100))
-                # 四块统一成"使用率"维度：数值、进度条、颜色阈值三者同义
+            # 顶部徽章看「最满的卷」，避免大空卷把小满卷稀释成「正常」
+            used_pcts: List[float] = []
+            for vol in volumes:
+                total = vol.get("total_gb")
+                free = vol.get("free_gb")
+                if not _is_missing(total) and not _is_missing(free):
+                    total_gb = _as_float(total)
+                    if total_gb > 0:
+                        used_pcts.append(max(0.0, min(100.0, (1 - _as_float(free) / total_gb) * 100)))
+                        continue
+                if not _is_missing(vol.get("used_pct")):
+                    used_pcts.append(max(0.0, min(100.0, _as_float(vol.get("used_pct")))))
+            if used_pcts:
+                used_pct = max(used_pcts)
                 cells.append(("空间已用", f"{used_pct:.0f}", "%", used_pct))
         elif disks_raw := [d for d in (p.get("disks") or []) if isinstance(d, dict)]:
-            # 旧版 payload 没有 volumes：用各盘的文件系统总量与剩余合计，比只看根分区更贴近实况
-            fs_total = sum(_as_float(d.get("filesystem_size_gb")) for d in disks_raw)
-            fs_free = sum(_as_float(d.get("free_gb")) for d in disks_raw)
-            if fs_total > 0 and fs_free > 0:
-                used_pct = max(0.0, min(100.0, (1 - fs_free / fs_total) * 100))
+            # 旧版 payload 没有 volumes：按盘文件系统算，徽章同样取最满的一块
+            used_pcts = []
+            for disk in disks_raw:
+                total = disk.get("filesystem_size_gb")
+                free = disk.get("free_gb")
+                if _is_missing(total) or _is_missing(free):
+                    continue
+                total_gb = _as_float(total)
+                if total_gb <= 0:
+                    continue
+                used_pcts.append(max(0.0, min(100.0, (1 - _as_float(free) / total_gb) * 100)))
+            if used_pcts:
+                used_pct = max(used_pcts)
                 cells.append(("空间已用", f"{used_pct:.0f}", "%", used_pct))
-            elif have("disk_free_gb"):
+            elif have("disk_free_gb") and not _is_missing(p.get("disk_free_gb")):
                 free = _as_float(p.get("disk_free_gb"))
                 cells.append(("磁盘余量", f"{free / 1024:.1f}" if free >= 1024 else f"{free:.0f}",
                               "TB" if free >= 1024 else "GB", None))
-        elif have("disk_free_gb"):
+        elif have("disk_free_gb") and not _is_missing(p.get("disk_free_gb")):
             free = _as_float(p.get("disk_free_gb"))
             cells.append(("磁盘余量", f"{free / 1024:.1f}" if free >= 1024 else f"{free:.0f}",
                           "TB" if free >= 1024 else "GB", None))
@@ -544,32 +621,30 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
             device = str(disk.get("device") or "").strip()
             name = device or str(disk.get("name") or disk.get("dev") or "盘")
             mount = str(disk.get("mount_point") or "").strip()
-            # 容量：优先物理容量 size_gb，其次文件系统大小，最后兼容旧字段
-            size = ""
-            if disk.get("size_gb") not in (None, ""):
-                size = _fmt_capacity(_as_float(disk.get("size_gb")))
-            elif disk.get("filesystem_size_gb") not in (None, ""):
-                size = _fmt_capacity(_as_float(disk.get("filesystem_size_gb")))
-            else:
+            # 容量：优先物理容量 size_gb，其次文件系统大小；-- 哨兵不能画成 0 GB
+            size = _capacity_label(disk.get("size_gb"), disk.get("filesystem_size_gb"))
+            if not size:
                 for key in ("size", "capacity"):
-                    if disk.get(key):
+                    if disk.get(key) and not _is_missing(disk.get(key)):
                         size = str(disk[key])
                         break
             temp = disk.get("temp_c")
-            hot = _as_float(temp, -1.0) >= 50 if temp not in (None, "", "--") else False
+            hot = _as_float(temp, -1.0) >= 50 if not _is_missing(temp) else False
             # 卷：先按 device / 盘名 / 挂载点匹配；都没有就用盘自身的总量与剩余算一条
             vol = vol_by_disk.get(device) or vols_by_name.get(mount)
             if vol is None:
-                fs_size = _as_float(disk.get("filesystem_size_gb"))
+                fs_raw = disk.get("filesystem_size_gb")
                 free = disk.get("free_gb")
-                if fs_size > 0 and free not in (None, ""):
-                    free_gb = _as_float(free)
-                    vol = {
-                        "name": mount,
-                        "total_gb": fs_size,
-                        "free_gb": free_gb,
-                        "used_pct": max(0.0, min(100.0, (1 - free_gb / fs_size) * 100)),
-                    }
+                if not _is_missing(fs_raw) and not _is_missing(free):
+                    fs_size = _as_float(fs_raw)
+                    if fs_size > 0:
+                        free_gb = _as_float(free)
+                        vol = {
+                            "name": mount,
+                            "total_gb": fs_size,
+                            "free_gb": free_gb,
+                            "used_pct": max(0.0, min(100.0, (1 - free_gb / fs_size) * 100)),
+                        }
             disk_items.append({"name": name, "size": size, "temp": temp, "hot": hot,
                                "status": disk.get("status"), "vol": vol})
         if len(disks) > 6:
@@ -581,8 +656,7 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
         ups_left = ups_right = ""
         battery_pct: Optional[float] = None
         if ups.get("present"):
-            raw_status = str(ups.get("status") or "").strip()
-            ups_left = _UPS_STATUS_CN.get(raw_status.upper(), raw_status) or "已接入"
+            ups_left = _ups_display_status(ups)
             tail: List[str] = []
             for key in ("battery", "battery_charge"):
                 if ups.get(key):

@@ -2215,6 +2215,15 @@ class MultiPlatformNotifier:
         lines.append(f"外网IP: {wan_ip}")
         lines.append(f"系统版本: {sys_ver}")
         lines.append(f"飞牛版本: {fnos_ver}")
+        if "has_update" in event_data:
+            if isinstance(event_data.get("has_update"), bool):
+                if event_data.get("has_update"):
+                    latest = str(event_data.get("update_latest") or "").strip()
+                    lines.append(f"系统更新: 有新版 {latest}" if latest else "系统更新: 有可用更新")
+                else:
+                    lines.append("系统更新: 已是最新")
+            else:
+                lines.append("系统更新: 检查失败")
         lines.append(f"运行时间: {uptime}")
         lines.append(f"启动时间: {startup}")
         lines.append("")
@@ -2224,7 +2233,17 @@ class MultiPlatformNotifier:
         if ups_info and bool(ups_info.get("present")):
             lines.append("UPS")
             lines.append(f"设备名: {str(ups_info.get('device') or '--')}")
-            lines.append(f"供电状态: {str(ups_info.get('power_status') or '--')}")
+            power = str(ups_info.get("power_status") or "").strip()
+            status = str(ups_info.get("status") or "").strip()
+            if power and status and "ALARM" in status.upper() and "告警" not in power:
+                power = f"{power}/告警"
+            lines.append(f"供电状态: {power or status or '--'}")
+            if ups_info.get("battery"):
+                lines.append(f"电池电量: {ups_info['battery']}")
+            if ups_info.get("runtime"):
+                lines.append(f"预计续航: {ups_info['runtime']}")
+            if ups_info.get("load"):
+                lines.append(f"负载: {ups_info['load']}")
             lines.append("")
 
         lines.append("系统资源")
