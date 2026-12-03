@@ -1054,7 +1054,7 @@ class UnifiedNotifier:
         )
     
     def send_patrol_card_image(self, payload: Dict[str, Any], timestamp: str = "") -> bool:
-        """把巡检结果画成图片补发一条（仅企业微信；失败静默，不影响文字推送）。"""
+        """把巡检结果画成图片推送（仅企业微信）。成功时调用方应跳过文字；失败返回 False 以便回退。"""
         if not getattr(self.config, "card_image_enabled", False):
             return False
         mp = self.multi_platform_notifier
@@ -1062,7 +1062,6 @@ class UnifiedNotifier:
             return False
         try:
             from utils import card_renderer
-
             from utils.app_info import get_app_version
 
             version = get_app_version()
@@ -1083,7 +1082,7 @@ class UnifiedNotifier:
             if ok:
                 self.logger.info("巡检卡片已发送（%s 字节）", len(png))
             else:
-                self.logger.warning("巡检卡片发送失败，已退回纯文字")
+                self.logger.warning("巡检卡片发送失败，将回退文字推送")
             return bool(ok)
         except Exception as e:
             self.logger.warning("巡检卡片发送异常: %s", e)

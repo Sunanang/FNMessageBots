@@ -677,25 +677,29 @@ class WechatImageTests(unittest.TestCase):
         )
         self.addCleanup(self.n.close)
 
-    def test_upload_then_send_image(self):
-        upload = _Resp({"media_id": "MID"}, b'{"media_id":"MID"}')
-        send = _Resp({"errcode": 0}, b'{"errcode":0}')
-        with patch("requests.post", side_effect=[upload, send]) as post:
-            ok, _ = self.n._send_wechat_image(b"\x89PNG-fake")
-        self.assertTrue(ok)
-        self.assertEqual(post.call_count, 2)
-        first_url = post.call_args_list[0].kwargs and post.call_args_list[0][0][0]
-        self.assertIn("upload_media", first_url)
-        self.assertIn("type=image", first_url)
-        self.assertIn("key=abc123", first_url)
-        second_payload = post.call_args_list[1].kwargs["json"]
-        self.assertEqual(second_payload["msgtype"], "image")
-        self.assertEqual(second_payload["image"]["media_id"], "MID")
+    def test_sends_base64_image_payload(self):
+        import base64
+        import hashlib
 
-    def test_upload_failure_returns_false(self):
-        with patch("requests.post", return_value=_Resp({"errcode": 40058}, b'{"errcode":40058}')):
+        png = b"\x89PNG-fake"
+        with patch.object(self.n.connection_pool, "post",
+                          return_value={"success": True, "response": {"errcode": 0}, "error": None}) as post:
+            ok, _ = self.n._send_wechat_image(png)
+        self.assertTrue(ok)
+        post.assert_called_once()
+        url, payload = post.call_args.args[0], post.call_args.args[1]
+        self.assertIn("key=abc123", url)
+        self.assertEqual(payload["msgtype"], "image")
+        self.assertEqual(payload["image"]["base64"], base64.b64encode(png).decode("ascii"))
+        self.assertEqual(payload["image"]["md5"], hashlib.md5(png).hexdigest())
+
+    def test_api_failure_returns_false(self):
+        with patch.object(self.n.connection_pool, "post",
+                          return_value={"success": False, "response": {"errcode": 40058},
+                                        "error": "invalid media"}):
             ok, result = self.n._send_wechat_image(b"x")
         self.assertFalse(ok)
+        self.assertIn("invalid media", result.get("error") or "")
 
     def test_no_webhook_returns_false(self):
         n = MultiPlatformNotifier(wechat_webhook_url="")
@@ -705,11 +709,7 @@ class WechatImageTests(unittest.TestCase):
 
 
 class WechatImageLiveTests(unittest.TestCase):
-    """起一个本地假企业微信，走真实 HTTP 跑完「上传→发图」两步。
-
-    之前的用例都是 mock requests，只能验证调用顺序；这里验证的是真实的
-    URL 拼装、multipart 表单、JSON 解析，任何一环写错都会暴露。
-    """
+    """起一个本地假企业微信，走真实 HTTP 验证 base64 图片消息。"""
 
     def setUp(self):
         import json
@@ -717,7 +717,7 @@ class WechatImageLiveTests(unittest.TestCase):
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
         self.json = json
-        self.seen = {"upload": None, "send": None}
+        self.seen = {"send": None}
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -727,21 +727,12 @@ class WechatImageLiveTests(unittest.TestCase):
             def do_POST(self):
                 length = int(self.headers.get("Content-Length") or 0)
                 body = self.rfile.read(length)
-                if "upload_media" in self.path:
-                    outer.seen["upload"] = {
-                        "path": self.path,
-                        "content_type": self.headers.get("Content-Type", ""),
-                        "has_png": b"\x89PNG" in body,
-                        "length": length,
-                    }
-                    payload = {"media_id": "MID-live-test"}
-                else:
-                    try:
-                        data = json.loads(body.decode("utf-8"))
-                    except Exception:
-                        data = {}
-                    outer.seen["send"] = {"path": self.path, "body": data}
-                    payload = {"errcode": 0, "errmsg": "ok"}
+                try:
+                    data = json.loads(body.decode("utf-8"))
+                except Exception:
+                    data = {}
+                outer.seen["send"] = {"path": self.path, "body": data}
+                payload = {"errcode": 0, "errmsg": "ok"}
                 raw = json.dumps(payload).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -770,20 +761,20 @@ class WechatImageLiveTests(unittest.TestCase):
         self.addCleanup(n.close)
         return n
 
-    def test_two_step_image_push_over_http(self):
+    def test_base64_image_push_over_http(self):
+        import base64
+        import hashlib
+
         png = card_renderer.render_patrol_card_full(
             {"hostname": "NAS", "cpu_percent": 23.0, "mem_percent": 61.0}, theme="dark")
         self.assertIsNotNone(png)
         ok, detail = self._notifier()._send_wechat_image(png)
         self.assertTrue(ok, detail)
-        upload = self.seen["upload"]
-        self.assertIn("key=LIVETEST", upload["path"])
-        self.assertIn("type=image", upload["path"])
-        self.assertIn("multipart/form-data", upload["content_type"])
-        self.assertTrue(upload["has_png"], "上传的内容里没有 PNG 头")
         send = self.seen["send"]
+        self.assertIn("key=LIVETEST", send["path"])
         self.assertEqual(send["body"].get("msgtype"), "image")
-        self.assertEqual(send["body"]["image"]["media_id"], "MID-live-test")
+        self.assertEqual(send["body"]["image"]["base64"], base64.b64encode(png).decode("ascii"))
+        self.assertEqual(send["body"]["image"]["md5"], hashlib.md5(png).hexdigest())
 
     def test_business_error_returns_false(self):
         png = card_renderer.render_patrol_card_full({"hostname": "NAS", "cpu_percent": 10.0})
@@ -804,6 +795,55 @@ class WechatImageLiveTests(unittest.TestCase):
         finally:
             self.server.RequestHandlerClass.do_POST = original
         self.assertFalse(ok)
+
+
+class PatrolCardOnlySendTests(unittest.TestCase):
+    """勾选配图后只发图；发图失败才回退文字。"""
+
+    def test_card_success_skips_text_notification(self):
+        from monitor import nas_patrol
+
+        send_text = Mock(return_value=SimpleNamespace(success=True))
+        send_card = Mock(return_value=True)
+        app = SimpleNamespace(
+            config=SimpleNamespace(nas_patrol_enabled=True, card_image_enabled=True),
+            notifier=SimpleNamespace(send_notification=send_text, send_patrol_card_image=send_card),
+        )
+        with patch.object(nas_patrol, "_collect_patrol_payload", return_value={"hostname": "NAS"}), \
+             patch("monitor.wan_ip_monitor.check_and_notify_wan_ip_change", return_value=""):
+            self.assertTrue(nas_patrol._send_patrol_notification(app, None))
+        send_card.assert_called_once()
+        send_text.assert_not_called()
+
+    def test_card_failure_falls_back_to_text(self):
+        from monitor import nas_patrol
+
+        send_text = Mock(return_value=SimpleNamespace(success=True))
+        send_card = Mock(return_value=False)
+        app = SimpleNamespace(
+            config=SimpleNamespace(nas_patrol_enabled=True, card_image_enabled=True),
+            notifier=SimpleNamespace(send_notification=send_text, send_patrol_card_image=send_card),
+        )
+        with patch.object(nas_patrol, "_collect_patrol_payload", return_value={"hostname": "NAS"}), \
+             patch("monitor.wan_ip_monitor.check_and_notify_wan_ip_change", return_value=""):
+            self.assertTrue(nas_patrol._send_patrol_notification(app, None))
+        send_card.assert_called_once()
+        send_text.assert_called_once()
+
+    def test_card_disabled_sends_text_only(self):
+        from monitor import nas_patrol
+
+        send_text = Mock(return_value=SimpleNamespace(success=True))
+        send_card = Mock(return_value=True)
+        app = SimpleNamespace(
+            config=SimpleNamespace(nas_patrol_enabled=True, card_image_enabled=False),
+            notifier=SimpleNamespace(send_notification=send_text, send_patrol_card_image=send_card),
+        )
+        with patch.object(nas_patrol, "_collect_patrol_payload", return_value={"hostname": "NAS"}), \
+             patch("monitor.wan_ip_monitor.check_and_notify_wan_ip_change", return_value=""):
+            self.assertTrue(nas_patrol._send_patrol_notification(app, None))
+        send_card.assert_not_called()
+        send_text.assert_called_once()
 
 
 class PatrolCardToggleTests(unittest.TestCase):

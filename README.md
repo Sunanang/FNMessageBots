@@ -228,7 +228,7 @@ python3 scripts/verify-fpk.py dist/FnMessageBot-2.9.0.fpk dist/FnMessageBot-2.9.
 
 依赖装在 `${TRIM_PKGVAR}/python_modules`（`--target` 模式），不再创建 venv：飞牛部分存储卷不支持 venv 的符号链接，这一层省掉后安装成功率高得多。安装先写 `python_modules.new`，成功后才替换，装失败时上一份能跑的依赖原样留着。2.9.0 之前留下的 `venv/` 会在安装或升级时被清理，运行脚本仍保留读 venv 的兼容分支。
 
-默认包以应用账号 `FnMessageBot` 运行；`-root.fpk` 的整个应用以 root 运行，应用中心名称附加“（root）”。两版共用 `FnMessageBot` 应用标识、版本和持久化目录，作为覆盖切换的两个包，不能并排安装。切回普通用户版时，root 创建的数据可能需要按安装提示将属主修复为 `FnMessageBot` 后再安装。
+默认包以应用账号 `FnMessageBot` 运行；`-root.fpk` 的整个应用以 root 运行，应用中心显示名与普通版相同（均为「日志推送」）。两版共用 `FnMessageBot` 应用标识、版本和持久化目录，作为覆盖切换的两个包，不能并排安装。切回普通用户版时，root 创建的数据可能需要按安装提示将属主修复为 `FnMessageBot` 后再安装。
 
 ### 自动发布（GitHub Actions）
 

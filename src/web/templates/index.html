@@ -914,6 +914,9 @@
     html[data-theme="dark"] .nas-patrol-section {
       border-top-color: #374151;
     }
+    html[data-theme="dark"] .card-image-section {
+      border-left-color: #4b5563;
+    }
     html[data-theme="dark"] .stats-label { color: #d1d5db; }
     html[data-theme="dark"] .event-item span { color: #e5e7eb; }
     html[data-theme="dark"] .event-tpl-btn { color: #93c5fd; }
@@ -1306,13 +1309,6 @@
             </div>
           </div>
         </div>
-        <div class="card-image-section" style="margin-top: 16px; padding-top: 16px; border-top: 1px solid #e5e7eb;">
-          <div class="field-label" style="display: flex; align-items: center; gap: 8px; margin-bottom: 8px;">
-            <input type="checkbox" id="input-card-image-enabled" />
-            <span>巡检推送配图</span>
-          </div>
-          <div class="field-helper">每天那条巡检除了文字，再发一张健康面板图（企业微信专属；其它渠道暂不支持图片，未配置企业微信时自动只发文字）。</div>
-        </div>
         <div class="startup-quiet-section" style="margin-top: 16px; padding-top: 16px; border-top: 1px solid #e5e7eb;">
           <div class="field-label" style="display: flex; align-items: center; gap: 8px; margin-bottom: 8px;">
             <input type="checkbox" id="input-startup-quiet-enabled" />
@@ -1351,6 +1347,13 @@
               <input id="input-nas-patrol-cron" type="text" placeholder="0 12 * * *" value="0 12 * * *" autocomplete="off" />
               <div class="field-helper">标准 5 段 Cron。示例：每天中午 <code>0 12 * * *</code>；每 10 分钟 <code>*/10 * * * *</code>。<strong>必须勾选上方「巡检任务」并保存</strong>，定时才会执行（仅填 Cron 不会自动推送）。</div>
             </div>
+          </div>
+          <div class="card-image-section" style="margin-top: 12px; margin-left: 8px; padding: 10px 12px; border-left: 2px solid #d1d5db;">
+            <div class="field-label" style="display: flex; align-items: center; gap: 8px; margin-bottom: 6px;">
+              <input type="checkbox" id="input-card-image-enabled" />
+              <span>巡检推送配图</span>
+            </div>
+            <div class="field-helper">勾选后巡检<strong>只发</strong>健康面板图，不再发文字（企业微信专属；未配置企业微信或发图失败时回退文字）。</div>
           </div>
           <div class="footer-actions" style="margin-top: 10px;">
             <button class="btn btn-ghost" id="nas-patrol-run-btn" type="button">立即巡检一次</button>

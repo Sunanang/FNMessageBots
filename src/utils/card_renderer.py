@@ -507,7 +507,7 @@ def _disk_card(draw, pal, x, y, w, h, item: Dict[str, Any]) -> None:
     else:
         used_gb = 0.0
     text = (f"已用 {used_pct:.0f}% · {_fmt_capacity(used_gb)}"
-            f" / 共 {_fmt_capacity(total_gb)}")
+            f" / {_fmt_capacity(total_gb)}")
     draw.text((x + PANEL_PAD, y + h - 38), text, font=_font(21), fill=pal["ink3"])
 
 
@@ -781,8 +781,19 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
                 bar_w = CARD_W - PAD * 2
                 for vol in loose_vols:
                     used_pct = max(0.0, min(100.0, _as_float(vol.get("used_pct"))))
-                    right = (f"{used_pct:.0f}% · 余 {_fmt_capacity(vol.get('free_gb'))}"
-                             f" / 共 {_fmt_capacity(vol.get('total_gb'))}")
+                    # 与磁盘卡同一口径：已用容量 / 总量（不用「余」「共」）
+                    total_gb = _as_float(vol.get("total_gb"))
+                    free_raw = vol.get("free_gb")
+                    has_free = free_raw not in (None, "")
+                    free_gb = _as_float(free_raw)
+                    if total_gb > 0 and has_free:
+                        used_gb = max(0.0, total_gb - free_gb)
+                    elif total_gb > 0:
+                        used_gb = total_gb * used_pct / 100.0
+                    else:
+                        used_gb = 0.0
+                    right = (f"已用 {used_pct:.0f}% · {_fmt_capacity(used_gb)}"
+                             f" / {_fmt_capacity(total_gb)}")
                     d.text((PAD, y), str(vol.get("name") or "存储"), font=_font(28), fill=pal["ink"])
                     d.text((CARD_W - PAD, y + 2), right, font=_font(24), fill=pal["ink3"], anchor="ra")
                     bar_y = y + 40
