@@ -6,13 +6,13 @@
   "assets": [
     {
       "name": "FnMessageBot-2.10.3-root.fpk",
-      "size": 17393721,
-      "sha256": "604fd58fe9d06a7b798f119ea8a28315eecbc28efea17fcc9aa29bcd8e9595d5"
+      "size": 17404143,
+      "sha256": "54681fd3e3a089e51c6b561bea5ced6191aab4b93d937168ac648f3c89a9dfa8"
     },
     {
       "name": "FnMessageBot-2.10.3.fpk",
-      "size": 17393795,
-      "sha256": "941a98aa8c9c6969b13eb0d27230ce0e41e2f7fc5620331fc736a38ad23a2489"
+      "size": 17404180,
+      "sha256": "31f75c114dd86284fff135b984f03a9c502b7d31b0b4e61c81ed8008bf593f40"
     }
   ]
 }
