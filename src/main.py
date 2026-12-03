@@ -63,6 +63,7 @@ from notifier.unified_notifier import UnifiedNotifier
 from web.ui_app import start_ui_server_in_background
 from web.access_diagnostics import database_access_issue
 from utils.access_guidance import journal_permission_action
+from utils.app_info import get_app_version
 
 # 仅当 monitor_events 包含对应事件时才轮询各库（避免空跑）
 TRIMMEDIA_POLL_EVENTS = frozenset({"TRIM_RESOURCE_ADDED", "TRIM_SCRAPE_SUCCESS"})
@@ -928,7 +929,7 @@ class Application:
                     self.notifier.send_system_notification(
                         'APP_ERROR',
                         '应用初始化失败: 未知错误',
-                        {'hostname': socket.gethostname(), 'version': '2.10.2'}
+                        {'hostname': socket.gethostname(), 'version': get_app_version()}
                     )
                 sys.exit(1)
             
@@ -965,7 +966,7 @@ class Application:
                     self.notifier.send_system_notification(
                         'APP_START',
                         '飞牛NAS日志监控系统已启动，开始监控系统事件',
-                        {'hostname': socket.gethostname(), 'version': '2.10.2'}
+                        {'hostname': socket.gethostname(), 'version': get_app_version()}
                     )
                 else:
                     print("距上次启动通知不足 10 分钟，跳过本次启动通知（避免频繁重启刷屏）")
@@ -1129,7 +1130,7 @@ class Application:
                 self.notifier.send_system_notification(
                     'APP_ERROR',
                     f'触发自动重启: {reason}',
-                    {'hostname': socket.gethostname(), 'version': '2.10.2'}
+                    {'hostname': socket.gethostname(), 'version': get_app_version()}
                 )
         except Exception:
             pass
@@ -1153,7 +1154,7 @@ class Application:
             self.notifier.send_system_notification(
                 'APP_STOP',
                 '飞牛NAS日志监控系统已停止，监控服务暂停',
-                {'hostname': socket.gethostname(), 'version': '2.10.2'}
+                {'hostname': socket.gethostname(), 'version': get_app_version()}
             )
 
         # 停止数据库轮询器
@@ -1209,6 +1210,9 @@ def main():
     """主函数"""
     # Docker 等容器里必须先按 TZ 调用 tzset，否则部分 naive 时间仍按 UTC
     apply_process_timezone()
+    # 向导明文密码可能被飞牛注入进程环境；FNMB_WEB_PASSWORD 留给 create_app 预置后再 scrub
+    for _k in ("wizard_web_password", "wizard_web_password_confirm", "FNMB_PW", "FNMB_PW2"):
+        os.environ.pop(_k, None)
     app = Application()
     app.run()
     raise SystemExit(getattr(app, "_exit_code", 0))

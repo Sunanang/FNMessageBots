@@ -135,6 +135,34 @@ class ImmutablePolicyTests(unittest.TestCase):
             finally:
                 conn.close()
 
+    def test_allow_immutable_false_falls_back_when_ro_cannot_write_journal(self):
+        """非 root 只读 ACL：mode=ro 报 attempt to write a readonly database 时应回退 immutable。"""
+        from monitor import sqlite_uri
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "t.db"
+            with sqlite3.connect(path) as conn:
+                conn.execute("CREATE TABLE t(id INTEGER)")
+                conn.commit()
+            real_connect = sqlite3.connect
+            calls = []
+
+            def fake_connect(*args, **kwargs):
+                target = args[0] if args else kwargs.get("database")
+                calls.append(target)
+                if "immutable=1" not in str(target):
+                    raise sqlite3.OperationalError("attempt to write a readonly database")
+                return real_connect(*args, **kwargs)
+
+            with patch.object(sqlite_uri.sqlite3, "connect", side_effect=fake_connect):
+                conn = connect_readonly_with_fallback(str(path), allow_immutable=False)
+                try:
+                    self.assertEqual(conn.execute("SELECT name FROM sqlite_master").fetchone()[0], "t")
+                finally:
+                    conn.close()
+            self.assertGreaterEqual(len(calls), 2)
+            self.assertTrue(any("immutable=1" in str(u) for u in calls))
+
 
 class PhotoFacePendingPersistTests(unittest.TestCase):
     def test_face_pending_survives_reload(self):

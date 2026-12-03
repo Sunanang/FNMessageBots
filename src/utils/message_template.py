@@ -479,7 +479,13 @@ def build_context(
     if not ctx.get("status_text"):
         ups = flat.get("ups")
         if isinstance(ups, dict):
-            ctx["status_text"] = _coerce_str(ups.get("status") or ups.get("message") or "")
+            power = _coerce_str(ups.get("power_status") or "")
+            status = _coerce_str(ups.get("status") or "")
+            message = _coerce_str(ups.get("message") or "")
+            text = power or status or message
+            if power and status and "ALARM" in status.upper() and "告警" not in power:
+                text = f"{power}/告警"
+            ctx["status_text"] = text
     return ctx
 
 

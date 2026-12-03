@@ -51,12 +51,7 @@ def variant_files(root, variant):
     files = {name: (root / "fpk" / name).read_bytes()
              for name in ("manifest", "config/privilege", "cmd/fpk-variant")}
     if variant == "root":
-        metadata = manifest_values(files["manifest"].decode())
-        display_name = metadata.get("display_name", metadata["appname"]) + "（root）"
-        lines = files["manifest"].decode().splitlines()
-        lines = [line for line in lines if line.partition("=")[0].strip() != "display_name"]
-        lines.append(f"display_name = {display_name}")
-        files["manifest"] = ("\n".join(lines) + "\n").encode()
+        # 与普通版共用显示名「日志推送」，应用中心不再附加「（root）」
         files["config/privilege"] = (json.dumps({"defaults": {"run-as": "root"}}, indent=4) + "\n").encode()
         files["cmd/fpk-variant"] = b"root\n"
     return files

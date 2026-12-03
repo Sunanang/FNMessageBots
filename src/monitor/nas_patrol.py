@@ -31,6 +31,9 @@ except ImportError:
 from .sqlite_uri import connect_readonly_with_fallback
 
 _STATE_FILENAME = "nas_patrol_state.json"
+_STATE_LOCK = threading.RLock()
+# 手动「立即巡检」与 Cron 线程互斥，避免并发双推、状态互相覆盖
+_PATROL_SEND_LOCK = threading.Lock()
 
 RETRY_BACKOFF_BASE_SEC = 300
 RETRY_BACKOFF_MAX_SEC = 3600
@@ -112,21 +115,27 @@ def _state_path(cursor_dir: str) -> Path:
 
 
 def _load_state(path: Path) -> Dict[str, Any]:
-    try:
-        if path.exists():
-            obj = json.loads(path.read_text(encoding="utf-8") or "{}")
-            if isinstance(obj, dict):
-                return obj
-    except Exception:
-        pass
-    return {}
+    with _STATE_LOCK:
+        try:
+            if path.exists():
+                obj = json.loads(path.read_text(encoding="utf-8") or "{}")
+                if isinstance(obj, dict):
+                    return obj
+        except Exception:
+            pass
+        return {}
 
 
 def _save_state(path: Path, data: Dict[str, Any]) -> None:
-    try:
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    except Exception as e:
-        logging.getLogger(__name__).warning("写入巡检状态失败: %s", e)
+    with _STATE_LOCK:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            payload = json.dumps(data, ensure_ascii=False, indent=2)
+            tmp = path.with_suffix(path.suffix + ".tmp")
+            tmp.write_text(payload, encoding="utf-8")
+            os.replace(tmp, path)
+        except Exception as e:
+            logging.getLogger(__name__).warning("写入巡检状态失败: %s", e)
 
 
 def _normalize_patrol_state(state: Dict[str, Any]) -> None:
@@ -834,9 +843,21 @@ def _fnos_trim_version_stream_dpkg_status(path: Path, max_read_bytes: int = 64 *
     return ""
 
 
-def _read_update_status() -> str:
-    """按用户要求关闭更新检查。"""
-    return "不检查"
+def _read_update_status() -> tuple:
+    """查询是否有系统更新。
+
+    巡检一旦运行就检查（不设独立开关）：请求官方更新清单，返回 (True/False/None, 最新版本号)。
+    任何异常都返回 (None, "")，绝不猜，也不影响巡检推送本身。
+    """
+    try:
+        from utils.system_update import check as _check_update
+
+        result = _check_update()
+        if result.get("status") != "ok":
+            return (None, "")
+        return (bool(result.get("has_update")), str(result.get("latest") or ""))
+    except Exception:
+        return (None, "")
 
 
 def _nut_ups_conf_is_mounted() -> bool:
@@ -916,13 +937,17 @@ def _parse_ups_status_text(v: str) -> str:
     raw = (v or "").strip().upper()
     if not raw:
         return "--"
+    # 必须按 token 匹配：子串会把 VOLTAGE→市电、PROBE→电池
+    tokens = {t for t in raw.replace(",", " ").replace("/", " ").split() if t}
     parts: List[str] = []
-    if "OB" in raw:
+    if "OB" in tokens:
         parts.append("电池供电")
-    if "OL" in raw:
+    if "OL" in tokens:
         parts.append("市电供电")
-    if "LB" in raw:
+    if "LB" in tokens:
         parts.append("低电量")
+    if "ALARM" in tokens:
+        parts.append("告警")
     return "/".join(parts) if parts else raw
 
 
@@ -943,6 +968,30 @@ def _upsc_list_device_names(upsc_bin: str, nut_host: Optional[str], port: int) -
         if _upsc_is_plausible_device_name(s):
             names.append(s)
     return names
+
+
+def _apply_api_disk_health(items: List[Dict[str, Any]], api_health: Dict[str, Any]) -> None:
+    """把平台接口读到的健康/温度补进 SMART 没读到的盘（就地修改，失败保持原样）。"""
+    if not isinstance(api_health, dict):
+        return
+    try:
+        from utils.fnos_platform import normalize_disk_name
+    except Exception:  # pragma: no cover
+        def normalize_disk_name(name):  # type: ignore[misc]
+            s = str(name or "").strip().lower()
+            return s[5:] if s.startswith("/dev/") else s
+    for row in items or []:
+        if not isinstance(row, dict):
+            continue
+        info = api_health.get(normalize_disk_name(row.get("device")))
+        if not isinstance(info, dict):
+            continue
+        if str(row.get("status")) in {"--", "—"} and info.get("passed") is not None:
+            row["status"] = "健康" if info["passed"] else "异常"
+            row["status_reason"] = ""
+        if str(row.get("temp_c")) in {"--", "—"} and info.get("temp_c") is not None:
+            row["temp_c"] = str(int(info["temp_c"]))
+            row["temp_reason"] = ""
 
 
 def _collect_ups_info() -> Dict[str, Any]:
@@ -1016,12 +1065,51 @@ def _collect_ups_info() -> Dict[str, Any]:
     display_name = _ups_device_display_name(dev, conf_sections, kv, upsc_bin, nutpfx)
     if _upsc_text_is_error_or_help(display_name):
         return {"present": False}
-    return {
+
+    def _pct_label(raw: str) -> str:
+        s = (raw or "").strip()
+        if not s or s == "--" or _upsc_text_is_error_or_help(s):
+            return ""
+        if s.endswith("%"):
+            return s
+        try:
+            return f"{float(s):.0f}%"
+        except ValueError:
+            return s
+
+    def _runtime_label(raw: str) -> str:
+        s = (raw or "").strip()
+        if not s or s == "--" or _upsc_text_is_error_or_help(s):
+            return ""
+        try:
+            secs = float(s)
+        except ValueError:
+            return s
+        if secs <= 0:
+            return ""
+        mins = int(round(secs / 60.0))
+        if mins < 1:
+            return f"{int(secs)} 秒"
+        return f"{mins} 分钟"
+
+    out_info: Dict[str, Any] = {
         "present": True,
         "device": display_name,
         "device_id": dev,
         "power_status": power_status,
+        # 保留 NUT 原码，方便徽章按 OB/LB 等 token 判定；展示优先用 power_status
+        "status": power_raw.strip().upper(),
     }
+    battery = _pct_label(_pick_key(["battery.charge"]))
+    if battery:
+        out_info["battery"] = battery
+    runtime = _runtime_label(_pick_key(["battery.runtime"]))
+    if runtime:
+        out_info["runtime"] = runtime
+    load = _pct_label(_pick_key(["ups.load"]))
+    if load:
+        out_info["load"] = load
+    return out_info
 
 
 def _normalize_block_name(name: str) -> str:
@@ -2880,9 +2968,103 @@ def _collect_disk_items() -> List[Dict[str, str]]:
             }
         )
 
+    # smartctl 走不通（应用是非特权用户，打不开 /dev/sdX）时，回落到飞牛平台接口；
+    # 健康或温度任一缺失都要试，避免「已健康但温度仍是 --」时不补温度
+    if any(
+        str(row.get("status")) in {"--", "—"} or str(row.get("temp_c")) in {"--", "—"}
+        for row in items
+    ):
+        try:
+            from utils.fnos_platform import fetch_disk_health
+
+            api_health = fetch_disk_health([row.get("device") for row in items])
+        except Exception:
+            api_health = {}
+        _apply_api_disk_health(items, api_health)
+
     for idx, row in enumerate(items, start=1):
         row["name"] = f"硬盘{idx}"
     return items
+
+
+def _lsblk_mount_to_disk() -> Dict[str, str]:
+    """返回 {挂载点: 整盘名}，例如 {"/vol3": "sda"}。
+
+    用一次 lsblk --json 拿整棵块设备树，沿父节点上溯到 type=disk 的那一层。
+    拿不到就返回空字典（卡片会退化成「卷」「盘」两组分别显示）。
+    """
+    mapping: Dict[str, str] = {}
+    lsblk = _resolve_cmd("lsblk")
+    if not lsblk:
+        return mapping
+    try:
+        proc = subprocess.run(
+            [lsblk, "--json", "--output", "NAME,TYPE,MOUNTPOINT"],
+            capture_output=True, text=True, timeout=5,
+        )
+        if proc.returncode != 0 or not proc.stdout.strip():
+            return mapping
+        data = json.loads(proc.stdout)
+    except Exception:
+        return mapping
+    devices = data.get("blockdevices") or []
+
+    def walk(node: Dict[str, Any], disk: str = "") -> None:
+        name = str(node.get("name") or "")
+        kind = str(node.get("type") or "")
+        current_disk = name if kind == "disk" else disk
+        mount = node.get("mountpoint")
+        if mount and current_disk:
+            mapping.setdefault(str(mount), current_disk)
+        for child in node.get("children") or []:
+            if isinstance(child, dict):
+                walk(child, current_disk)
+
+    for device in devices:
+        if isinstance(device, dict):
+            walk(device)
+    return mapping
+
+
+def _collect_volumes(limit: int = 4) -> List[Dict[str, Any]]:
+    """采集存储空间（/vol1、/vol2…）的总量、剩余与使用率。
+
+    只认形如 /volN 的挂载点：docker overlay 的 /vol1/docker/overlay2/... 会被这条正则排除。
+    拿不到就返回空列表，卡片上整段不画。
+    """
+    out: List[Dict[str, Any]] = []
+    if psutil is None:
+        return out
+    pattern = re.compile(r"^/vol\d+$")
+    mount_to_disk = _lsblk_mount_to_disk()
+    seen = set()
+    try:
+        for part in psutil.disk_partitions(all=False):
+            mount = str(part.mountpoint or "")
+            if not pattern.match(mount) or mount in seen:
+                continue
+            try:
+                usage = psutil.disk_usage(mount)
+            except OSError:
+                continue
+            if usage.total <= 0:
+                continue
+            seen.add(mount)
+            out.append({
+                "name": mount,
+                "disk": mount_to_disk.get(mount, ""),
+                "total_gb": round(usage.total / 1024 ** 3, 1),
+                "free_gb": round(usage.free / 1024 ** 3, 1),
+                "used_pct": round(usage.percent),
+            })
+    except Exception:
+        return out
+    def _vol_order(item: Dict[str, Any]) -> tuple:
+        digits = re.sub(r"\D", "", str(item.get("name") or ""))
+        return (int(digits) if digits else 999, str(item.get("name") or ""))
+
+    out.sort(key=_vol_order)
+    return out[:limit]
 
 
 def _collect_patrol_payload(_cfg: Any, _state: Dict[str, Any]) -> Dict[str, Any]:
@@ -2897,12 +3079,13 @@ def _collect_patrol_payload(_cfg: Any, _state: Dict[str, Any]) -> Dict[str, Any]
     wan_ip = _pick_wan_ip()
     system_version = _read_system_version()
     fnos_version = _read_fnos_version(log_hint_v)
-    has_update = _read_update_status()
+    has_update, update_latest = _read_update_status()
     boot_ts = psutil.boot_time() if psutil else 0.0
     uptime = _fmt_uptime(time.time() - boot_ts) if boot_ts > 0 else "--"
     startup_time = _fmt_boot_time(boot_ts) if boot_ts > 0 else "--"
     ups = _collect_ups_info()
     disks = _collect_disk_items()
+    volumes = _collect_volumes()
     # 汇总盘温：取已采集物理盘温度的最高值（比单一传感器回退更贴近实况）
     disk_temps: List[float] = []
     for d in disks:
@@ -2952,10 +3135,12 @@ def _collect_patrol_payload(_cfg: Any, _state: Dict[str, Any]) -> Dict[str, Any]
         "system_version": system_version,
         "fnos_version": fnos_version,
         "has_update": has_update,
+        "update_latest": update_latest,
         "uptime_text": uptime,
         "startup_time": startup_time,
         "ups": ups,
         "disks": disks,
+        "volumes": volumes,
         "cpu_percent": cpu_pct,
         "cpu_temp_c": cpu_temp,
         "mem_percent": mem_pct,
@@ -2970,56 +3155,84 @@ def _send_patrol_notification(
     logger: Optional[logging.Logger],
     *,
     require_enabled: bool = True,
+    wait_for_lock: bool = True,
 ) -> bool:
-    cfg = app.config
-    if not cfg:
+    # 手动巡检可短等；Cron 撞上正在跑的任务则直接跳过，避免双推
+    acquired = (
+        _PATROL_SEND_LOCK.acquire(timeout=180.0)
+        if wait_for_lock
+        else _PATROL_SEND_LOCK.acquire(blocking=False)
+    )
+    if not acquired:
         if logger:
-            logger.warning("NAS 巡检跳过：配置未加载")
+            logger.info("NAS 巡检跳过：已有巡检任务在执行")
         return False
-    if require_enabled and not getattr(cfg, "nas_patrol_enabled", False):
-        if logger:
-            logger.warning("NAS 巡检跳过：未开启巡检任务")
-        return False
-    if not app.notifier:
-        if logger:
-            logger.warning("NAS 巡检跳过：未配置推送渠道（notifier 为空）")
-        return False
-    payload = _collect_patrol_payload(cfg, {})
-    # 巡检触发时顺带检测外网 IP（仅用户勾选 WAN_IP_CHANGED 时生效）
     try:
-        from monitor.wan_ip_monitor import check_and_notify_wan_ip_change
+        cfg = app.config
+        if not cfg:
+            if logger:
+                logger.warning("NAS 巡检跳过：配置未加载")
+            return False
+        if require_enabled and not getattr(cfg, "nas_patrol_enabled", False):
+            if logger:
+                logger.warning("NAS 巡检跳过：未开启巡检任务")
+            return False
+        if not app.notifier:
+            if logger:
+                logger.warning("NAS 巡检跳过：未配置推送渠道（notifier 为空）")
+            return False
+        payload = _collect_patrol_payload(cfg, {})
+        # 巡检触发时顺带检测外网 IP（仅用户勾选 WAN_IP_CHANGED 时生效）
+        try:
+            from monitor.wan_ip_monitor import check_and_notify_wan_ip_change
 
-        reported_ip = check_and_notify_wan_ip_change(
-            app,
-            source="patrol",
-            known_ip=str(payload.get("wan_ip") or ""),
-        )
-        if reported_ip:
-            payload["wan_ip"] = reported_ip
-            if "外网IP" in payload.get("missing_fields", []):
-                payload["missing_fields"].remove("外网IP")
-    except Exception as e:
-        if logger:
-            logger.warning("巡检触发外网 IP 检测失败: %s", e)
-    ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    raw_log = json.dumps(payload, ensure_ascii=False)
-    try:
-        result = app.notifier.send_notification(
-            event_type="NAS_PATROL_REPORT",
-            event_data=payload,
-            raw_log=raw_log,
-            timestamp=ts,
-        )
-    except Exception as e:
-        if logger:
-            logger.error("NAS 巡检推送异常: %s", e, exc_info=True)
-        return False
+            reported_ip = check_and_notify_wan_ip_change(
+                app,
+                source="patrol",
+                known_ip=str(payload.get("wan_ip") or ""),
+            )
+            if reported_ip:
+                payload["wan_ip"] = reported_ip
+                if "外网IP" in payload.get("missing_fields", []):
+                    payload["missing_fields"].remove("外网IP")
+        except Exception as e:
+            if logger:
+                logger.warning("巡检触发外网 IP 检测失败: %s", e)
+        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-    if not getattr(result, "success", False):
-        if logger:
-            logger.warning("NAS 巡检推送未成功（渠道失败或未配置等）")
-        return False
-    return True
+        # 勾选「巡检推送配图」：优先只发图，成功就不再发文字
+        card_enabled = bool(getattr(cfg, "card_image_enabled", False))
+        if card_enabled:
+            try:
+                send_card = getattr(app.notifier, "send_patrol_card_image", None)
+                if callable(send_card) and send_card(payload, ts):
+                    return True
+                if logger:
+                    logger.info("巡检配图未发出，回退文字推送")
+            except Exception as e:
+                if logger:
+                    logger.warning("巡检配图发送失败，回退文字: %s", e)
+
+        raw_log = json.dumps(payload, ensure_ascii=False)
+        try:
+            result = app.notifier.send_notification(
+                event_type="NAS_PATROL_REPORT",
+                event_data=payload,
+                raw_log=raw_log,
+                timestamp=ts,
+            )
+        except Exception as e:
+            if logger:
+                logger.error("NAS 巡检推送异常: %s", e, exc_info=True)
+            return False
+
+        if not getattr(result, "success", False):
+            if logger:
+                logger.warning("NAS 巡检推送未成功（渠道失败或未配置等）")
+            return False
+        return True
+    finally:
+        _PATROL_SEND_LOCK.release()
 
 
 def run_nas_patrol_now(app: Any) -> tuple[bool, str]:
@@ -3181,7 +3394,7 @@ def nas_patrol_worker_loop(app: Any) -> None:
                 continue
 
             log.info("NAS 巡检开始采集并推送（Cron=%s）", cron_expr)
-            ok = _send_patrol_notification(app, log)
+            ok = _send_patrol_notification(app, log, wait_for_lock=False)
             now_after = time.time()
             if ok:
                 state["last_success_ts"] = now_after

@@ -370,5 +370,59 @@ class AuthSessionTests(unittest.TestCase):
         self.assertEqual(self.request("/support/img/wechat_pay.jpg").status_code, 403)
 
 
+class SensitiveEnvScrubTests(unittest.TestCase):
+    def test_create_app_scrubs_wizard_and_bootstrap_passwords(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        config = Path(temp.name) / "config.json"
+        config.write_text("{}")
+        env = {
+            "wizard_web_password": "wizard-secret-123",
+            "wizard_web_password_confirm": "wizard-secret-123",
+            "FNMB_WEB_PASSWORD": "bootstrap-secret-123",
+            "FNMB_PW": "install-secret-123",
+            "FNMB_PW2": "install-secret-123",
+        }
+        with patch.dict(os.environ, env, clear=False), \
+             patch.object(ui_app, "CONFIG_FILE", config), \
+             patch.object(ui_app, "_setup_codes", SetupCodeStore(Path(temp.name) / ".setup_code")), \
+             patch.object(ui_app, "_login_limiter", LoginRateLimiter()), \
+             patch.object(ui_app, "get_push_history_stats", return_value={}):
+            for key in env:
+                self.assertIn(key, os.environ)
+            ui_app.create_app()
+            for key in env:
+                self.assertNotIn(key, os.environ)
+            raw = json.loads(config.read_text())
+            self.assertTrue(raw.get("web_password_hash"))
+            self.assertNotIn("wizard-secret-123", config.read_text())
+            self.assertNotIn("bootstrap-secret-123", config.read_text())
+
+    def test_scrub_sensitive_env_is_idempotent(self):
+        with patch.dict(os.environ, {"wizard_web_password": "x", "FNMB_WEB_PASSWORD": "y"}, clear=False):
+            ui_app.scrub_sensitive_env()
+            ui_app.scrub_sensitive_env()
+            self.assertNotIn("wizard_web_password", os.environ)
+            self.assertNotIn("FNMB_WEB_PASSWORD", os.environ)
+
+    def test_broken_config_keeps_fnmb_web_password_for_retry(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        config = Path(temp.name) / "config.json"
+        config.write_text("not-json")
+        with patch.dict(os.environ, {
+            "wizard_web_password": "wizard-secret-123",
+            "FNMB_WEB_PASSWORD": "bootstrap-secret-123",
+        }, clear=False), \
+             patch.object(ui_app, "CONFIG_FILE", config), \
+             patch.object(ui_app, "_setup_codes", SetupCodeStore(Path(temp.name) / ".setup_code")), \
+             patch.object(ui_app, "_login_limiter", LoginRateLimiter()), \
+             patch.object(ui_app, "get_push_history_stats", return_value={}):
+            ui_app.create_app()
+            self.assertNotIn("wizard_web_password", os.environ)
+            self.assertEqual(os.environ.get("FNMB_WEB_PASSWORD"), "bootstrap-secret-123")
+            self.assertEqual(config.read_text(), "not-json")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -443,10 +443,8 @@ class DockerEventsPoller:
                     time.sleep(3)
 
     def start(self) -> None:
-        if self._thread and self._thread.is_alive():
-            self.logger.warning("DockerEventsPoller 线程仍在运行，跳过重复启动")
-            return
-        if self.running:
+        # 热加载会反复调 start()；已在跑则静默返回，避免刷 WARNING
+        if self.running or (self._thread and self._thread.is_alive()):
             return
         if docker is None:
             self.logger.info("docker SDK 不可用，跳过 DockerEventsPoller")

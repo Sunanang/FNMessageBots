@@ -1,5 +1,6 @@
 {
   "api-scope": [
-    "trim.system.getPlatformConfig"
+    "trim.system.getPlatformConfig",
+    "stor.diskHealth"
   ]
 }

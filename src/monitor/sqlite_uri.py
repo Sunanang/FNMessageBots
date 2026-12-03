@@ -56,8 +56,9 @@ def connect_readonly_with_fallback(
 ) -> sqlite3.Connection:
     """依次尝试只读连接；可选执行表级探测（WAL 库在只读挂载上常需 immutable）。
 
-    轮询活数据时建议 ``allow_immutable=False``：immutable 看不到未 checkpoint 的 WAL 新行，
-    宁可本轮失败重试，也不要静默漏读。
+    轮询活数据时建议 ``allow_immutable=False``：优先 ``mode=ro``，尽量读到未 checkpoint 的 WAL。
+    但非 root / 仅 ACL 读权限时，``mode=ro`` 仍可能因无法写 journal 报
+    ``attempt to write a readonly database``——此时仍回退 immutable，避免整轮永久失败。
     """
     last_err: Optional[sqlite3.Error] = None
     if prefer_immutable and allow_immutable:
@@ -65,6 +66,7 @@ def connect_readonly_with_fallback(
     elif allow_immutable:
         uri_builders = (sqlite_readonly_uri, sqlite_readonly_immutable_uri)
     else:
+        # 先只试 mode=ro；失败且可重试时再走下面的 immutable 兜底
         uri_builders = (sqlite_readonly_uri,)
     for make_uri in uri_builders:
         conn: Optional[sqlite3.Connection] = None
@@ -85,6 +87,28 @@ def connect_readonly_with_fallback(
             if table_probe_sql and not _sqlite_err_retriable_with_immutable(e):
                 raise
             if not allow_immutable:
+                break
+    # allow_immutable=False 时：mode=ro 因只读目录写不了 journal，再试 immutable
+    if (
+        not allow_immutable
+        and last_err is not None
+        and _sqlite_err_retriable_with_immutable(last_err)
+    ):
+        conn = None
+        try:
+            conn = sqlite3.connect(sqlite_readonly_immutable_uri(db_path), uri=True, timeout=timeout)
+            conn.execute("SELECT name FROM sqlite_master LIMIT 1").fetchone()
+            if table_probe_sql:
+                conn.execute(table_probe_sql).fetchone()
+            return conn
+        except sqlite3.Error as e:
+            last_err = e
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            if table_probe_sql and not _sqlite_err_retriable_with_immutable(e):
                 raise
     if last_err:
         raise last_err

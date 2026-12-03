@@ -189,6 +189,10 @@ class UserManagementEventTests(unittest.TestCase):
                     loaded = Config()
                 self.assertTrue(loaded.reload_from_file(self.config_file))
                 self.assertEqual(loaded.monitor_events, selected)
-        self.assertEqual(data['version'], '2.10.2')
-        self.assertIn('version = "2.10.2"', (ROOT / 'pyproject.toml').read_text())
-        self.assertIn('version               = 2.10.2', (ROOT / 'fpk/manifest').read_text())
+        from utils.app_info import APP_VERSION, get_app_version
+
+        self.assertEqual(data['version'], '2.10.3')
+        self.assertEqual(APP_VERSION, '2.10.3')
+        self.assertEqual(get_app_version(), '2.10.3')
+        self.assertIn('version = "2.10.3"', (ROOT / 'pyproject.toml').read_text())
+        self.assertIn('version               = 2.10.3', (ROOT / 'fpk/manifest').read_text())

@@ -135,8 +135,11 @@ with tarfile.open('FnMessageBot.fpk', mode='w:gz') as archive:
                 app_contents.append(verify_fpk.archive_files(archive))
             contents.append(data)
         self.assertEqual(app_contents[0], app_contents[1])
+        # 两变体共用同一份 manifest（显示名不再带「（root）」），只允许权限与 variant 标记不同
+        self.assertEqual(contents[0]["manifest"], contents[1]["manifest"])
+        self.assertNotIn("（root）", contents[0]["manifest"].decode())
         differences = {key for key in contents[0] if contents[0][key] != contents[1][key]}
-        self.assertEqual(differences, {"manifest", "config/privilege", "cmd/fpk-variant"})
+        self.assertEqual(differences, {"config/privilege", "cmd/fpk-variant"})
         for name, data in before.items():
             self.assertEqual((self.repo / name).read_bytes(), data)
 

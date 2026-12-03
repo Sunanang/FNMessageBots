@@ -6,3 +6,27 @@ if [ "$branch" = main ]; then
     echo 'main 仅用于发布，不能创建开发提交。请切换到 dev；发版使用 dev → main PR。' >&2
     exit 1
 fi
+
+# 私钥兜底：暂存内容里出现 PEM 私钥头就拒绝提交（签名私钥绝不能入库）。
+# 注意排除 .githooks/ 自己——本文件的正则里就含这段字样，否则会自我误伤。
+key_hits=$(git diff --cached --name-only --diff-filter=ACM | grep -v "^[.]githooks/" | while IFS= read -r f; do
+    [ -f "$f" ] || continue
+    if grep -qE -- "-----BEGIN [A-Z ]*PRIVATE KEY-----" "$f" 2>/dev/null; then
+        printf "%s\n" "$f"
+    fi
+done)
+if [ -n "${key_hits:-}" ]; then
+    echo '检测到暂存内容里有 PEM 私钥，已拒绝提交。私钥请放在仓库外（如 ~/.fnos/）。' >&2
+    printf "%s\n" "$key_hits" | sed "s/^/  /" >&2
+    exit 1
+fi
+
+# 文件名兜底：*.key / *.csr / *.p12 / *.pfx
+name_hits=$(git diff --cached --name-only --diff-filter=ACM | grep -E "[.](key|csr|p12|pfx)$" || true)
+if [ -n "${name_hits:-}" ]; then
+    echo '检测到私钥/证书类文件（.key/.csr/.p12/.pfx），已拒绝提交。' >&2
+    printf "%s\n" "$name_hits" | sed "s/^/  /" >&2
+    exit 1
+fi
+
+exit 0

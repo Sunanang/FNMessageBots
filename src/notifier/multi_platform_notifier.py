@@ -581,6 +581,7 @@ class MultiPlatformNotifier:
         self._nas_uid_name_cache = {}
         self._nas_uid_name_cache_loaded_at = 0.0
         self.dedup_window = dedup_window
+        self.http_timeout = timeout
         
         # 连接池
         self.connection_pool = ConnectionPool(
@@ -1016,6 +1017,74 @@ class MultiPlatformNotifier:
         results = [self.connection_pool.post(url, payload) for url in urls]
         any_ok = any(r.get("success") for r in results)
         return any_ok, self._channel_result("企业微信", results)
+
+    @staticmethod
+    def _safe_json(response) -> dict:
+        """把响应解析成 dict；拿不到就返回空 dict（不能让异常冒到调用方）。"""
+        try:
+            if not getattr(response, "content", None):
+                return {}
+            data = response.json()
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    def _send_wechat_image(self, png: bytes, *, caption: str = "") -> tuple:
+        """把 PNG 作为图片消息发到企业微信群机器人。
+
+        群机器人官方接口是 base64 + md5，不是应用 API 的 upload_media。
+        返回 (是否成功, 渠道结果 dict)；任何失败都返回 False，调用方据此退回纯文字。
+        """
+        import base64
+        import hashlib
+
+        urls = self._iter_urls(self.wechat_webhook_url)
+        if not urls:
+            return False, self._channel_result("企业微信图片", [{"success": False, "error": "未配置企业微信"}])
+        if not png:
+            return False, self._channel_result("企业微信图片", [{"success": False, "error": "空图片"}])
+
+        payload = {
+            "msgtype": "image",
+            "image": {
+                "base64": base64.b64encode(png).decode("ascii"),
+                "md5": hashlib.md5(png).hexdigest(),
+            },
+        }
+        results = []
+        for url in urls:
+            try:
+                # 与文字推送共用连接池，避免单独 requests 误走失效的系统代理
+                result = self.connection_pool.post(url, payload)
+                body = result.get("response") if isinstance(result, dict) else None
+                if not isinstance(body, dict):
+                    body = {}
+                if result.get("success"):
+                    results.append({"success": True, "response": {"errcode": 0}})
+                else:
+                    err = (
+                        result.get("error")
+                        or body.get("errmsg")
+                        or f"errcode={body.get('errcode', '?')}"
+                    )
+                    results.append({"success": False, "error": str(err)[:200], "response": body or None})
+            except Exception as e:
+                results.append({"success": False, "error": str(e)[:200]})
+        ok_count = sum(1 for r in results if r.get("success"))
+        any_ok = ok_count > 0
+        errors = [str(r.get("error")) for r in results if r.get("error")]
+        if not any_ok and errors:
+            self.logger.warning("企业微信图片发送失败: %s", "; ".join(errors)[:300])
+        detail = {
+            "channel": "企业微信图片",
+            "success": any_ok,
+            "response": None,
+            "error": None if any_ok else ("; ".join(errors)[:200] or None),
+            "success_count": ok_count,
+            "fail_count": len(results) - ok_count,
+            "results": results,
+        }
+        return any_ok, detail
 
     def _send_to_dingtalk(self, message: MultiPlatformMessage) -> tuple:
         """发送到钉钉。返回 (是否有任一成功, 渠道结果 dict)。"""
@@ -2144,6 +2213,15 @@ class MultiPlatformNotifier:
         lines.append(f"外网IP: {wan_ip}")
         lines.append(f"系统版本: {sys_ver}")
         lines.append(f"飞牛版本: {fnos_ver}")
+        if "has_update" in event_data:
+            if isinstance(event_data.get("has_update"), bool):
+                if event_data.get("has_update"):
+                    latest = str(event_data.get("update_latest") or "").strip()
+                    lines.append(f"系统更新: 有新版 {latest}" if latest else "系统更新: 有可用更新")
+                else:
+                    lines.append("系统更新: 已是最新")
+            else:
+                lines.append("系统更新: 检查失败")
         lines.append(f"运行时间: {uptime}")
         lines.append(f"启动时间: {startup}")
         lines.append("")
@@ -2153,7 +2231,17 @@ class MultiPlatformNotifier:
         if ups_info and bool(ups_info.get("present")):
             lines.append("UPS")
             lines.append(f"设备名: {str(ups_info.get('device') or '--')}")
-            lines.append(f"供电状态: {str(ups_info.get('power_status') or '--')}")
+            power = str(ups_info.get("power_status") or "").strip()
+            status = str(ups_info.get("status") or "").strip()
+            if power and status and "ALARM" in status.upper() and "告警" not in power:
+                power = f"{power}/告警"
+            lines.append(f"供电状态: {power or status or '--'}")
+            if ups_info.get("battery"):
+                lines.append(f"电池电量: {ups_info['battery']}")
+            if ups_info.get("runtime"):
+                lines.append(f"预计续航: {ups_info['runtime']}")
+            if ups_info.get("load"):
+                lines.append(f"负载: {ups_info['load']}")
             lines.append("")
 
         lines.append("系统资源")

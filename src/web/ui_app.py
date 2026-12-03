@@ -97,6 +97,7 @@ from web.session_service import delete_all_sessions as _delete_all_sessions
 from web.access_diagnostics import collect_access_warnings as _collect_external_db_access_warnings
 from web.access_diagnostics import warning_messages
 from web.ui_preferences import load_preferences, save_theme
+from utils.app_info import get_app_version
 
 # 配置页密码：会话空闲超时（秒），超时后需重新输入密码
 SESSION_IDLE_SECONDS = 15 * 60
@@ -210,6 +211,25 @@ def _client_key() -> str:
     return f"gateway:{gw['uid']}" if gw is not None else client_address(request.environ)
 
 
+# 安装向导 / Docker 预置密码可能残留在进程环境；读完后立刻清掉，避免被本机其它进程读到。
+_SENSITIVE_ENV_KEYS = (
+    "wizard_web_password",
+    "wizard_web_password_confirm",
+    "FNMB_WEB_PASSWORD",
+    "FNMB_PW",
+    "FNMB_PW2",
+)
+
+
+def scrub_sensitive_env(*, keep_fnmb_web_password: bool = False) -> None:
+    """清除进程环境中的明文密码类变量（不影响已写入 config 的哈希）。"""
+    for key in _SENSITIVE_ENV_KEYS:
+        if keep_fnmb_web_password and key == "FNMB_WEB_PASSWORD":
+            continue
+        if key in os.environ:
+            os.environ.pop(key, None)
+
+
 @_config_transaction
 def _apply_initial_password_from_env() -> None:
     """FNMB_WEB_PASSWORD：未设密码时用作初始密码（手装 Docker 可在 compose 中预置）。"""
@@ -277,6 +297,8 @@ def create_app(on_config_saved=None) -> Flask:
     icon_url = f"assets/icons/app-icon.png?v={icon_ver}" if icon_ver else ""
     favicon_url = f"favicon.ico?v={icon_ver}" if icon_ver else ""
     _apply_initial_password_from_env()
+    # 配置损坏时密码写不进去，保留 FNMB_WEB_PASSWORD 供修好后重试 create_app
+    scrub_sensitive_env(keep_fnmb_web_password=bool(_current_config_load_error()))
     if not _has_password_set():
         _setup_codes.ensure()
     assets_dir = ASSETS_DIR
@@ -586,7 +608,7 @@ def create_app(on_config_saved=None) -> Flask:
         data = {
             "title": "FnMessageBot",
             "subtitle": "飞牛日志消息推送机器人",
-            "version": "2.10.2",
+            "version": get_app_version(),
             "web_password_enabled": _password_enabled(),
             "events_by_category": events_by_category,
             "third_party_events_by_category": third_party_events_by_category,
@@ -599,6 +621,7 @@ def create_app(on_config_saved=None) -> Flask:
             "dnd_enabled": as_bool(raw.get("dnd_enabled", False), False),
             "dnd_start_time": (raw.get("dnd_start_time") or "22:00").strip(),
             "dnd_end_time": (raw.get("dnd_end_time") or "07:00").strip(),
+            "card_image_enabled": as_bool(raw.get("card_image_enabled", False), False),
             "startup_quiet_enabled": as_bool(raw.get("startup_quiet_enabled", False), False),
             "startup_quiet_seconds": clamp_startup_quiet_seconds(raw.get("startup_quiet_seconds", 180)),
             "startup_quiet_keep_urgent": as_bool(raw.get("startup_quiet_keep_urgent", True), True),
@@ -652,6 +675,7 @@ def create_app(on_config_saved=None) -> Flask:
         dnd_start_time = (payload.get("dnd_start_time") or "22:00").strip()
         dnd_end_time = (payload.get("dnd_end_time") or "07:00").strip()
         poll_batch_summary_enabled = as_bool(payload.get("poll_batch_summary_enabled", False), False)
+        card_image_enabled = as_bool(payload.get("card_image_enabled", False), False)
         startup_quiet_enabled = as_bool(payload.get("startup_quiet_enabled", False), False)
         raw_quiet_seconds = payload.get("startup_quiet_seconds", 180)
         try:
@@ -808,6 +832,7 @@ def create_app(on_config_saved=None) -> Flask:
                 "dnd_start_time": dnd_start_time,
                 "dnd_end_time": dnd_end_time,
                 "poll_batch_summary_enabled": poll_batch_summary_enabled,
+                "card_image_enabled": card_image_enabled,
                 "startup_quiet_enabled": startup_quiet_enabled,
                 "startup_quiet_seconds": startup_quiet_seconds,
                 "startup_quiet_keep_urgent": startup_quiet_keep_urgent,
@@ -1038,7 +1063,7 @@ def create_app(on_config_saved=None) -> Flask:
                 content,
                 {
                     "hostname": socket.gethostname(),
-                    "version": "2.10.2",
+                    "version": get_app_version(),
                 },
             )
             ok = out.get("success", False) if isinstance(out, dict) else bool(out)

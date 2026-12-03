@@ -1053,6 +1053,95 @@ class UnifiedNotifier:
             }
         )
     
+    def send_patrol_card_image(self, payload: Dict[str, Any], timestamp: str = "") -> bool:
+        """把巡检结果画成图片推送（仅企业微信）。成功时调用方应跳过文字；失败返回 False 以便回退。"""
+        if not getattr(self.config, "card_image_enabled", False):
+            return False
+        mp = self.multi_platform_notifier
+        if mp is None or not getattr(mp, "wechat_webhook_url", ""):
+            return False
+        # 启动静默期内不发图，交给文字路径做 should_suppress 计数，避免漏折又刷图
+        window = getattr(self, "_startup_quiet", None)
+        if window is not None and getattr(window, "enabled", False) and window.in_window():
+            self.logger.debug("启动静默期内跳过巡检配图，回退文字路径")
+            return False
+        try:
+            from utils import card_renderer
+            from utils.app_info import get_app_version
+
+            version = get_app_version()
+            # 配图风格跟主页顶部那个浅色/深色切换保持一致（值存在 ui_preferences.json）
+            try:
+                from web.ui_preferences import current_theme
+
+                theme = current_theme()
+            except Exception:
+                theme = "light"
+            png = card_renderer.render_patrol_card_full(
+                payload, collected_at=timestamp or "", version=version, theme=theme
+            )
+            if not png:
+                self.logger.debug("巡检卡片渲染不可用，跳过配图")
+                return False
+            ok, channel_detail = mp._send_wechat_image(png)
+            if ok:
+                self.logger.info("巡检卡片已发送（%s 字节）", len(png))
+                self._record_patrol_card_delivery(payload, timestamp, channel_detail)
+            else:
+                self.logger.warning("巡检卡片发送失败，将回退文字推送")
+            return bool(ok)
+        except Exception as e:
+            self.logger.warning("巡检卡片发送异常: %s", e)
+            return False
+
+    def _record_patrol_card_delivery(
+        self,
+        payload: Dict[str, Any],
+        timestamp: str,
+        channel_detail: Any,
+    ) -> None:
+        """配图成功也要进推送统计与历史（纯图路径不走 send_notification）。"""
+        try:
+            from utils.push_stats import record as record_push
+
+            record_push(True)
+        except Exception:
+            pass
+        try:
+            from utils.push_history import add_record as add_push_history
+
+            host = str((payload or {}).get("hostname") or "").strip()
+            parts = [p for p in ((timestamp or "").strip(), "巡检配图已推送（企业微信）", host) if p]
+            summary = " ｜ ".join(parts)[:500]
+            channel_results = [channel_detail] if isinstance(channel_detail, dict) else []
+            event_data = {}
+            if isinstance(payload, dict):
+                for key in (
+                    "hostname",
+                    "lan_ip",
+                    "wan_ip",
+                    "cpu_percent",
+                    "mem_percent",
+                    "fnos_version",
+                ):
+                    if payload.get(key) not in (None, ""):
+                        event_data[key] = payload.get(key)
+            detail = {
+                "event_type": "NAS_PATROL_REPORT",
+                "timestamp": timestamp,
+                "kind": "patrol_card_image",
+                "event_data": event_data,
+                "channel_results": _truncate_channel_results_for_storage(channel_results),
+            }
+            add_push_history(
+                success=True,
+                event_type="NAS_PATROL_REPORT",
+                summary=summary,
+                detail=detail,
+            )
+        except Exception:
+            pass
+
     def cleanup_cache(self):
         """清理缓存"""
         if self.multi_platform_notifier:
