@@ -61,6 +61,25 @@ class CardRendererTests(unittest.TestCase):
                 {"hostname": "NAS", "cpu_percent": 10.0, "has_update": value})
             self.assertIsNotNone(png)
 
+    def test_update_row_present_in_all_three_states(self):
+        """系统更新这行始终存在：未检查 / 已是最新 / 有新版，版式高度一致。"""
+        import io
+
+        from PIL import Image
+
+        base_payload = {"hostname": "NAS", "cpu_percent": 23.0, "fnos_version": "1.2.1202"}
+        heights = {}
+        for label, extra in (
+            ("未检查", {"has_update": "不检查"}),
+            ("已是最新", {"has_update": False}),
+            ("有新版", {"has_update": True, "update_latest": "1.2.1300"}),
+        ):
+            png = card_renderer.render_patrol_card_full({**base_payload, **extra})
+            self.assertIsNotNone(png, label)
+            heights[label] = Image.open(io.BytesIO(png)).size[1]
+        self.assertEqual(len(set(heights.values())), 1,
+                         f"三种状态的卡片高度应一致（说明这一行都在画）: {heights}")
+
     def test_full_card_without_optional_fields_still_renders(self):
         png = card_renderer.render_patrol_card_full({"hostname": "NAS", "cpu_percent": 12.0})
         self.assertIsNotNone(png)

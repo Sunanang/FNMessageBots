@@ -425,6 +425,9 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
                 pairs.append(("系统更新", f"有新版 {latest}" if latest else "有可用更新"))
             else:
                 pairs.append(("系统更新", "已是最新"))
+        else:
+            # 没开启检查（采集层返回「不检查」）或结果未知：写明「未检查」，不留空格也不猜
+            pairs.append(("系统更新", "未检查"))
         if have("lan_ip"):
             pairs.append(("局域网 IP", str(p["lan_ip"])))
         if have("wan_ip"):
