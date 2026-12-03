@@ -416,9 +416,22 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
                           "TB" if free >= 1024 else "GB", None))
         cells = cells[:4]
 
+        # 面板顺序：系统版本 / 系统更新 → 局域网 / 公网 → 最近启动 / 运行时长
         pairs: List[Tuple[str, str]] = []
         if have("fnos_version"):
-            pairs.append(("飞牛系统", str(p["fnos_version"])))
+            pairs.append(("系统版本", str(p["fnos_version"])))
+        if isinstance(p.get("has_update"), bool):
+            if p.get("has_update"):
+                latest = str(p.get("update_latest") or "").strip()
+                pairs.append(("系统更新", f"有新版 {latest}" if latest else "有可用更新"))
+            else:
+                pairs.append(("系统更新", "已是最新"))
+        if have("lan_ip"):
+            pairs.append(("局域网 IP", str(p["lan_ip"])))
+        if have("wan_ip"):
+            pairs.append(("公网 IP", str(p["wan_ip"])))
+        if have("startup_time"):
+            pairs.append(("最近启动", str(p["startup_time"])))
         if have("uptime_text"):
             raw_up = str(p["uptime_text"])
             m = re.match(r"^(\d+)天(\d+)时(\d+)分", raw_up)
@@ -426,18 +439,6 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
                 days, hours, mins = (int(x) for x in m.groups())
                 raw_up = f"{days} 天 {hours} 小时" if days else f"{hours} 小时 {mins} 分"
             pairs.append(("运行时长", raw_up))
-        if have("lan_ip"):
-            pairs.append(("局域网 IP", str(p["lan_ip"])))
-        if have("wan_ip"):
-            pairs.append(("公网 IP", str(p["wan_ip"])))
-        if have("startup_time"):
-            pairs.append(("最近启动", str(p["startup_time"])))
-        if isinstance(p.get("has_update"), bool):
-            if p.get("has_update"):
-                latest = str(p.get("update_latest") or "").strip()
-                pairs.append(("系统更新", f"有新版 {latest}" if latest else "有可用更新"))
-            else:
-                pairs.append(("系统更新", "已是最新"))
         pair_rows = (len(pairs) + 1) // 2
 
         # 盘 ↔ 卷 对应：卷里带 disk 字段（由 lsblk 解析），对应上的盘卡里画卷的使用率
