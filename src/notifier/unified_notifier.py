@@ -187,7 +187,6 @@ class UnifiedNotifier:
             activity_user_lookup_db_path=getattr(config, "trim_activity_db_path", "") or "",
             logger_user_lookup_db_path=getattr(config, "logger_db_path", "") or "",
             dedup_window=config.dedup_window,
-            card_image_enabled=bool(getattr(config, "card_image_enabled", False)),
             pool_size=config.http_pool_size,
             retries=config.http_retry_count,
             timeout=config.http_timeout
@@ -223,7 +222,6 @@ class UnifiedNotifier:
             activity_user_lookup_db_path=getattr(self.config, "trim_activity_db_path", "") or "",
             logger_user_lookup_db_path=getattr(self.config, "logger_db_path", "") or "",
             dedup_window=self.config.dedup_window,
-            card_image_enabled=bool(getattr(self.config, "card_image_enabled", False)),
             pool_size=self.config.http_pool_size,
             retries=self.config.http_retry_count,
             timeout=self.config.http_timeout,

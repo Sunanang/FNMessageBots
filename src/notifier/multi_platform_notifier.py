@@ -532,8 +532,7 @@ class MultiPlatformNotifier:
                  dedup_window: int = 300,
                  pool_size: int = 10,
                  retries: int = 3,
-                 timeout: int = 10,
-                 card_image_enabled: bool = False):
+                 timeout: int = 10):
         """
         初始化通知器
         
@@ -583,7 +582,6 @@ class MultiPlatformNotifier:
         self._nas_uid_name_cache_loaded_at = 0.0
         self.dedup_window = dedup_window
         self.http_timeout = timeout
-        self.card_image_enabled = bool(card_image_enabled)
         
         # 连接池
         self.connection_pool = ConnectionPool(
@@ -901,7 +899,6 @@ class MultiPlatformNotifier:
                 self._mark_fingerprint_sent(event_fingerprint)
             self._record_send_result(True)
             self.logger.info(f"通知发送成功: {event_type}")
-            self._maybe_send_event_card(event_type, event_data)
             return True, channel_results
         else:
             # 全渠道失败：放开占位，让下一轮轮询能重试同一条事件
@@ -1020,26 +1017,6 @@ class MultiPlatformNotifier:
         results = [self.connection_pool.post(url, payload) for url in urls]
         any_ok = any(r.get("success") for r in results)
         return any_ok, self._channel_result("企业微信", results)
-
-    def _maybe_send_event_card(self, event_type: str, event_data: Dict[str, Any]) -> None:
-        """按事件类型补发一张配图（仅企业微信；失败静默，绝不影响文字推送）。"""
-        if not getattr(self, "card_image_enabled", False) or not self.wechat_webhook_url:
-            return
-        if str(event_type) == "NAS_PATROL_REPORT":
-            return  # 巡检图由 nas_patrol 单独发，避免重复
-        try:
-            from utils.card_renderer import render_event_card
-
-            png = render_event_card(event_type, event_data if isinstance(event_data, dict) else {})
-            if not png:
-                return
-            ok, _ = self._send_wechat_image(png)
-            if ok:
-                self.logger.info("事件配图已发送: %s (%s 字节)", event_type, len(png))
-            else:
-                self.logger.warning("事件配图发送失败: %s（已退回纯文字）", event_type)
-        except Exception as e:
-            self.logger.warning("事件配图异常 %s: %s", event_type, e)
 
     @staticmethod
     def _safe_json(response) -> dict:
