@@ -207,17 +207,26 @@ def fetch_disk_health(disks: Optional[list] = None, timeout: float = 3.0) -> Dic
             got += 1
         return got
 
-    # 逐块查；不同版本参数名可能是 disk / name，两种都试一次
+    # 官方协议：stor.diskHealth 要 disks 字符串数组（可带 wakeup）；旧版曾用 disk/name，保留兜底
     wanted = set()
     for dev in (disks or []):
         name = normalize_disk_name(dev)
         if not name:
             continue
         wanted.add(name)
-        for payload in ({"disk": name}, {"name": name}):
+        for payload in (
+            {"disks": [name], "wakeup": True},
+            {"disks": [name]},
+            {"disk": name},
+            {"name": name},
+        ):
             if _ingest(call_trimapp(DISK_HEALTH_REQ, payload, timeout=timeout)):
                 break
-    # 全空，或只回填了部分盘：再试一次「查全部」，补上漏掉的
-    if not result or (wanted and wanted - set(result.keys())):
-        _ingest(call_trimapp(DISK_HEALTH_REQ, {}, timeout=timeout))
+    # 全空，或只回填了部分盘：再按列表 bulk 查一次，补上漏掉的
+    if wanted and (not result or wanted - set(result.keys())):
+        bulk = {"disks": sorted(wanted), "wakeup": True}
+        if not _ingest(call_trimapp(DISK_HEALTH_REQ, bulk, timeout=timeout)):
+            _ingest(call_trimapp(DISK_HEALTH_REQ, {"disks": sorted(wanted)}, timeout=timeout))
+    elif not wanted:
+        _ingest(call_trimapp(DISK_HEALTH_REQ, {"wakeup": True}, timeout=timeout))
     return result

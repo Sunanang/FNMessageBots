@@ -200,7 +200,7 @@ class MediaDBPoller:
         self._dedup_seen = {k: v for k, v in self._dedup_seen.items() if int(v) >= now - _DEDUP_TTL}
 
     def _connect(self) -> sqlite3.Connection:
-        """只读 + immutable 兜底；禁止回退可写连接（只读挂载上会导致 unable to open）。"""
+        """优先 mode=ro 读活 WAL；只读 ACL 写不了 journal 时由 connect_readonly 回退 immutable。"""
         conn = connect_readonly_with_fallback(
             self.db_path,
             timeout=10.0,

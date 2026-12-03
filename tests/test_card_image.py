@@ -168,9 +168,13 @@ class FnosDiskHealthApiTests(unittest.TestCase):
         calls = []
 
         def fake_call(req, payload=None, timeout=3.0):
-            calls.append(dict(payload or {}))
-            # 带 disk/name 的逐盘查询只回 sda；空 payload 的「查全部」回两块盘
-            if payload:
+            body = dict(payload or {})
+            calls.append(body)
+            # 官方协议 disks=[单盘] 只回 sda；disks 含多盘的 bulk 回两块
+            disks = body.get("disks")
+            if isinstance(disks, list) and len(disks) > 1:
+                return self.SAMPLE
+            if body:
                 return only_sda
             return self.SAMPLE
 
@@ -178,7 +182,27 @@ class FnosDiskHealthApiTests(unittest.TestCase):
             out = fnos_platform.fetch_disk_health(["sda", "nvme0n1"])
         self.assertEqual(out["sda"]["passed"], True)
         self.assertEqual(out["nvme0n1"]["passed"], False, "缺盘应由 bulk 回填")
-        self.assertTrue(any(c == {} for c in calls), "必须触发过一次查全部")
+        self.assertTrue(
+            any(isinstance(c.get("disks"), list) and set(c.get("disks")) >= {"sda", "nvme0n1"} for c in calls),
+            "必须触发过一次 disks 列表 bulk 查询",
+        )
+
+    def test_uses_official_disks_array_payload(self):
+        from unittest.mock import patch
+        from utils import fnos_platform
+
+        calls = []
+
+        def fake_call(req, payload=None, timeout=3.0):
+            calls.append(dict(payload or {}))
+            return self.SAMPLE
+
+        with patch.object(fnos_platform, "call_trimapp", side_effect=fake_call):
+            fnos_platform.fetch_disk_health(["sda"])
+        self.assertTrue(calls, "应至少调用一次 trimapp")
+        first = calls[0]
+        self.assertEqual(first.get("disks"), ["sda"])
+        self.assertEqual(first.get("wakeup"), True)
 
     def test_disk_name_strips_dev_prefix(self):
         """API 回 /dev/sda、巡检是 sda（或反过来）时必须对得上。"""
