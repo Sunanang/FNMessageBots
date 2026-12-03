@@ -314,6 +314,11 @@ class DockerEventsPoller:
         }
         if exit_code is not None and str(exit_code).strip() != "":
             event_data["exit_code"] = exit_code
+        # 崩溃类事件顺手取最后几行日志：诊断 90% 靠这两三行
+        if event_type in ("DOCKER_CONTAINER_DIE", "DOCKER_CONTAINER_OOM", "DOCKER_CONTAINER_KILL"):
+            log_lines = self._recent_container_logs(cid)
+            if log_lines:
+                event_data["log_lines"] = log_lines
 
         ts_str = _parse_event_timestamp(ev)
         cursor_key = f"{cid}:{action_raw}:{time_nano}"

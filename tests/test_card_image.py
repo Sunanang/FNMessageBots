@@ -89,7 +89,8 @@ class OtherCardTests(unittest.TestCase):
             "MEDIA_LIBRARY_SUMMARY", {"title": "某电影"}))
 
     def test_dispatch_ignores_unknown_and_patrol(self):
-        for et in ("LoginSucc", "APP_STARTED", "TEST_PUSH", "NAS_PATROL_REPORT"):
+        # LoginSucc 现在会出安全卡，不在"不配图"之列
+        for et in ("APP_STARTED", "TEST_PUSH", "NAS_PATROL_REPORT", "DeleteFile", "MOVETOTRASHBIN"):
             self.assertIsNone(card_renderer.render_event_card(et, {}))
 
     def test_docker_oom_and_kill_get_cards_but_normal_stop_does_not(self):
@@ -100,11 +101,31 @@ class OtherCardTests(unittest.TestCase):
         self.assertIsNone(card_renderer.render_event_card(
             "DOCKER_CONTAINER_STOP", {"container_name": "immich-server"}))
 
+    def test_security_card_login_and_ssh(self):
+        for et, ok in (("SSH_AUTH_FAILED", False), ("LoginSucc", True)):
+            png = card_renderer.render_event_card(et, {"user": "root", "IP": "1.2.3.4"})
+            self.assertIsNotNone(png, et)
+            self.assertLess(len(png), 300 * 1024)
+
+    def test_resource_card_alarm_and_restored(self):
+        alarm = card_renderer.render_event_card("CPU_USAGE_ALARM", {"data": {"THRESHOLD": 90}, "value": 96})
+        restored = card_renderer.render_event_card("CPU_USAGE_RESTORED", {"data": {"THRESHOLD": 90}})
+        self.assertIsNotNone(alarm)
+        self.assertIsNotNone(restored)
+
+    def test_crash_card_explains_exit_code(self):
+        """137 要能自己解释成 OOM，用户不用去查。"""
+        self.assertEqual(card_renderer._EXIT_CODE_HINT.get(137), "内存不足，被系统 OOM 杀掉")
+        png = card_renderer.render_crash_card(dict(name="x", exit_code=137, action="容器发生 OOM"))
+        self.assertIsNotNone(png)
+
     def test_all_cards_degrade_without_pillow(self):
         with patch.object(card_renderer, "_PIL_AVAILABLE", False):
             self.assertIsNone(card_renderer.render_crash_card({"name": "x"}))
             self.assertIsNone(card_renderer.render_storage_card({"title": "x"}))
             self.assertIsNone(card_renderer.render_media_card({"title": "x"}))
+            self.assertIsNone(card_renderer.render_security_card({"title": "x"}))
+            self.assertIsNone(card_renderer.render_resource_card({"metric": "CPU"}))
 
 
 class EventCardDispatchTests(unittest.TestCase):

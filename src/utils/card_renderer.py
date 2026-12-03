@@ -38,6 +38,15 @@ BAD_BG, BAD_FG = "#fee2e2", "#b91c1c"
 
 _FONT_CACHE: Dict[int, Any] = {}
 
+# 容器退出码的常见含义：看到 137 就知道是 OOM，不用再去查
+_EXIT_CODE_HINT = {
+    1: "应用自身报错退出",
+    137: "内存不足，被系统 OOM 杀掉",
+    139: "段错误崩溃（SIGSEGV）",
+    143: "收到 SIGTERM 被终止",
+    255: "运行环境异常退出",
+}
+
 
 class CardRenderUnavailable(RuntimeError):
     """Pillow 或字体缺失，无法出图。"""
@@ -285,6 +294,12 @@ def render_crash_card(data: Dict[str, Any]) -> Optional[bytes]:
             rows.append(("镜像", str(data["image"])[:44], ""))
         if data.get("action"):
             rows.append(("原因", str(data["action"]), ""))
+        try:
+            hint_code = _EXIT_CODE_HINT.get(int(exit_code)) if exit_code not in (None, "") else None
+        except (TypeError, ValueError):
+            hint_code = None
+        if hint_code and hint_code != str(data.get("action") or ""):
+            rows.append(("解读", hint_code, ""))
         if data.get("uptime"):
             rows.append(("已运行", str(data["uptime"]), ""))
         if data.get("restart"):
@@ -402,8 +417,8 @@ def render_event_card(event_type: str, event_data: Dict[str, Any], *, version: s
         if isinstance(log_lines, str):
             log_lines = [log_lines]
         action_alias = {
-            "DOCKER_CONTAINER_OOM": "内存不足，被系统 OOM 杀掉",
-            "DOCKER_CONTAINER_KILL": "被 kill 信号终止",
+            "DOCKER_CONTAINER_OOM": "容器发生 OOM",
+            "DOCKER_CONTAINER_KILL": "收到 kill 信号",
             "DOCKER_CONTAINER_DIE": "进程退出",
         }.get(et, "")
         return render_crash_card({
@@ -413,6 +428,36 @@ def render_event_card(event_type: str, event_data: Dict[str, Any], *, version: s
             "restart": data.get("restart_count"),
             "log_lines": log_lines,
             "hint": data.get("message") or inner.get("message") or "",
+            "version": data.get("version"),
+        })
+    if et in ("CPU_USAGE_ALARM", "MEMORY_USAGE_ALARM", "CPU_TEMPERATURE_ALARM",
+              "CPU_USAGE_RESTORED", "MEMORY_USAGE_RESTORED"):
+        meta = _RESOURCE_META.get(et)
+        if meta is None:
+            meta = (_RESOURCE_META[et.replace("_RESTORED", "_ALARM")][0], "%", 90)
+        inner = data.get("data") if isinstance(data.get("data"), dict) else {}
+        value = data.get("value") or data.get("current") or inner.get("VALUE") or inner.get("value")
+        threshold = data.get("threshold") or inner.get("THRESHOLD")
+        return render_resource_card({
+            "metric": meta[0], "unit": meta[1], "value": value, "threshold": threshold,
+            "restored": et.endswith("_RESTORED"),
+            "note": data.get("message") or "",
+            "version": data.get("version"),
+        })
+    if et in ("LoginSucc", "LoginSucc2FA1", "LoginFail", "SSH_LOGIN_SUCCESS",
+              "SSH_AUTH_FAILED", "SSH_INVALID_USER"):
+        ok = et in ("LoginSucc", "LoginSucc2FA1", "SSH_LOGIN_SUCCESS")
+        titles = {
+            "LoginSucc": "网页登录成功", "LoginSucc2FA1": "网页登录成功（二次验证）",
+            "LoginFail": "网页登录失败", "SSH_LOGIN_SUCCESS": "SSH 登录成功",
+            "SSH_AUTH_FAILED": "SSH 认证失败", "SSH_INVALID_USER": "SSH 未知用户尝试",
+        }
+        return render_security_card({
+            "title": titles.get(et, "账户事件"), "success": ok,
+            "user": data.get("user") or data.get("username"),
+            "ip": data.get("IP") or data.get("ip"),
+            "method": data.get("auth_type") or data.get("method"),
+            "note": data.get("message") or "",
             "version": data.get("version"),
         })
     if et in ("STORAGE_DEGRADED", "StorageBroken", "STORAGE_BROKEN"):
@@ -436,3 +481,83 @@ def render_event_card(event_type: str, event_data: Dict[str, Any], *, version: s
             "version": data.get("version"),
         })
     return None
+
+
+# ---------- 登录 / SSH 安全 ----------
+
+def render_security_card(data: Dict[str, Any]) -> Optional[bytes]:
+    """登录/SSH 事件：谁、从哪来、用什事方式、结果。失败用红卡，成功用绿卡。"""
+    if not available():
+        return None
+    try:
+        ok = bool(data.get("success"))
+        title = str(data.get("title") or ("登录成功" if ok else "登录失败"))
+        rows: List[Tuple[str, str, str]] = []
+        if data.get("user"):
+            rows.append(("用户", str(data["user"]), ""))
+        if data.get("ip"):
+            rows.append(("来源 IP", str(data["ip"]), ""))
+        if data.get("method"):
+            rows.append(("方式", str(data["method"]), ""))
+        if data.get("target"):
+            rows.append(("目标", str(data["target"]), ""))
+        h = 166 + 62 * max(1, len(rows)) + 96
+        img = Image.new("RGB", (CARD_W, h), "#ffffff")
+        d = ImageDraw.Draw(img)
+        _header(d, "锁", OK_FG if ok else BAD_FG, "飞牛NAS · 账户安全", title,
+                "成功" if ok else "失败", OK_BG if ok else BAD_BG, OK_FG if ok else BAD_FG)
+        y = _rows(d, 166, rows or [("结果", "成功" if ok else "失败", "")])
+        _footer(d, y + 40, str(data.get("note") or ""), str(data.get("version") or ""))
+        return _finish(img)
+    except Exception:
+        return None
+
+
+# ---------- CPU / 内存 / 温度告警 ----------
+
+_RESOURCE_META = {
+    "CPU_USAGE_ALARM": ("CPU 使用率", "%", 90),
+    "MEMORY_USAGE_ALARM": ("内存使用率", "%", 90),
+    "CPU_TEMPERATURE_ALARM": ("CPU 温度", "°C", 85),
+}
+
+
+def render_resource_card(data: Dict[str, Any]) -> Optional[bytes]:
+    """资源告警：当前值 vs 阈值，一眼看超了多少。"""
+    if not available():
+        return None
+    try:
+        metric = str(data.get("metric") or "CPU 使用率")
+        unit = str(data.get("unit") or "%")
+        value = data.get("value")
+        threshold = data.get("threshold")
+        restored = bool(data.get("restored"))
+        h = 166 + 200 + 62 * 2 + 96
+        img = Image.new("RGB", (CARD_W, h), "#ffffff")
+        d = ImageDraw.Draw(img)
+        title = f"{metric} 已恢复" if restored else f"{metric} 过高"
+        badge = "已恢复" if restored else "超过阈值"
+        _header(d, "!" if not restored else "✓", OK_FG if restored else WARN_FG,
+                "飞牛NAS · 资源", title, badge, OK_BG if restored else WARN_BG,
+                OK_FG if restored else WARN_FG)
+        pct = 0.0
+        try:
+            pct = float(value) if value is not None else 0.0
+        except (TypeError, ValueError):
+            pct = 0.0
+        cell_w = (CARD_W - 46 * 2 - 22) // 2
+        if value is not None:
+            _cell(d, 46, 166, cell_w, 186, "当前", f"{pct:.0f}", unit, pct if unit == "%" else None)
+        if threshold is not None:
+            _cell(d, 46 + cell_w + 22, 166, cell_w, 186, "阈值", str(threshold), unit, None)
+        y = 166 + 186 + 26
+        rows: List[Tuple[str, str, str]] = []
+        if data.get("duration"):
+            rows.append(("持续", str(data["duration"]), ""))
+        if data.get("note"):
+            rows.append(("说明", str(data["note"])[:34], ""))
+        y = _rows(d, y, rows or [("处理", "已自动恢复" if restored else "建议检查负载", "")])
+        _footer(d, y + 40, "", str(data.get("version") or ""))
+        return _finish(img)
+    except Exception:
+        return None
