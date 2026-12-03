@@ -62,6 +62,17 @@ jobs:
           "$FNPACK" cert import -key "$RUNNER_TEMP/developer.key" -crt "$RUNNER_TEMP/developer.crt"
           "$FNPACK" cert status
 
+      - name: Warn when certificate is about to expire
+        if: env.FNOS_DEV_KEY != ''
+        run: |
+          set -euo pipefail
+          # SOP 的坑：证书过期后打包仍会「成功」，只是平台不认。提前 45 天提醒续期。
+          if openssl x509 -in "$RUNNER_TEMP/developer.crt" -noout -checkend 3888000 >/dev/null 2>&1; then
+            openssl x509 -in "$RUNNER_TEMP/developer.crt" -noout -enddate | sed 's/^/证书有效期至 /'
+          else
+            echo "::warning::开发者证书将在 45 天内过期，请用同一私钥重新生成 CSR 续期（见 docs/fpk-signing-sop.md）"
+          fi
+
       - name: Build both variants
         run: bash scripts/build-fpk.sh all
 

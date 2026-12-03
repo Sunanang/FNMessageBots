@@ -152,10 +152,10 @@ tar -xzOf myapp.fpk manifest | grep -E '^(appname|version|desktop_applaunchname)
 - 生命周期脚本在包内均为 `-rwxr-xr-x`。
 - `cmd/` 脚本与 `config/privilege` 齐备；`platform = all`、`source = thirdparty`。
 
-**缺口（唯一一处，也是最关键的）**
-- 本地 `~/.local/bin/fnpack` 是 **1.2.3**，`fnpack --help` 无 `cert` → **不能签名**；`dist/*.fpk` 里 `META-INF` 数量为 **0**。
-- CI（`.github/workflows/publish.yml`）也固定下载 `fnpack-1.2.3-linux-amd64` → 同样签不了。
-- 影响面：**侧载不影响**（应用中心手动安装不验签）；只有**提交审核**会被拒。
+**原缺口（2026-12-03 已解决）**
+- ~~本地 fnpack 1.2.3 无 `cert` 不能签名；CI 也固定 1.2.3~~ → CI 已升到 **1.3.3** 并在有 Secret 时签名。
+- 本地 `~/.local/bin/fnpack` 仍是 1.2.3：**本地打包产物不带签名**（侧载可用），上架包只能由 CI 产出。
+- 证书已导入、Secret 已配置、CI 签名端到端验证通过（run 47023542253 全绿，含 `--require-signed` 步骤）。
 
 **工具链已验证可用**
 - NAS 上 `curl --noproxy '*' https://static2.fnnas.com/fnpack/fnpack-1.3.3-linux-amd64` → HTTP 200，

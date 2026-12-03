@@ -259,7 +259,7 @@ gh api --method PUT repos/Sunanang/FNMessageBots/rulesets/18157912 \
 
 规则配置文件不会自行启用远端保护；需在 GitHub 设置中启用，或执行上述管理命令。
 
-测试通过后，在原生 amd64 / arm64 runner 分别构建镜像并启动容器验证 HTTP 健康检查；FPK 使用与 Pome Panel 相同的固定版本官方 fnpack 1.2.3，并校验工具的 SHA-256。两个架构及 FPK 均成功后才发布：
+测试通过后，在原生 amd64 / arm64 runner 分别构建镜像并启动容器验证 HTTP 健康检查；FPK 使用固定版本官方 fnpack **1.3.3**（1.3.3 起才有签名能力），并校验工具的 SHA-256；仓库配了 `FNOS_DEV_KEY` / `FNOS_DEV_CRT` 两个 Secret 时构建会自动带开发者签名，并用 `scripts/verify-fpk-signature.py --require-signed` 验签，详见 [FPK 签名与上架](docs/fpk-signing-sop.md)。两个架构及 FPK 均成功后才发布：
 
 | 产物 | 发布位置 |
 | --- | --- |

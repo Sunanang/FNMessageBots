@@ -20,6 +20,11 @@ if [ -z "${FNPACK}" ]; then
     exit 1
 fi
 
+# 本机 fnpack 若没有 cert 子命令（<1.3.3），打出来的包不带开发者签名：
+# 侧载/手动安装可以用，提交应用中心审核必须用 CI 产出的签名包。
+if ! "${FNPACK}" --help 2>&1 | grep -q 'cert'; then
+    echo "提示: 本机 fnpack 不支持签名（无 cert 子命令），本次产物未签名；上架包请用 CI 构建。" >&2
+fi
 VERSION="$(sed -n 's/^version[[:space:]]*=[[:space:]]*//p' "${FPK_DIR}/manifest" | head -n1 | tr -d '[:space:]')"
 [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]] || { echo "错误: fpk/manifest 版本无效" >&2; exit 1; }
 

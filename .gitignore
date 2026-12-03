@@ -42,6 +42,14 @@ logs/
 .DS_Store
 Thumbs.db
 
+# 证书与私钥：私钥绝不能进仓库（fnOS 签名用，见 docs/fpk-signing-sop.md）
+*.key
+*.csr
+*.p12
+*.pfx
+developer.crt
+!fixtures/**/*.crt
+
 # Sensitive configuration files
 .env
 .env.local
