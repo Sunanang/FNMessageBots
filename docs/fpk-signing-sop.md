@@ -164,9 +164,17 @@ tar -xzOf myapp.fpk manifest | grep -E '^(appname|version|desktop_applaunchname)
   `fnpack build` 支持 `--key/--cert/--nosign`。
 - 注意：`fnpack --version` 不存在该 flag（判断版本看 `--help` 里有没有 `cert`）。
 
-**要做签名的落地步骤（待主人确认后执行）**
-1. 生成私钥 + CSR（放仓库外，如 `~/.fnos/`）；
-2. 到开发者平台上传 CSR，下载 `developer.crt`；
-3. `fnpack cert import -key developer.key -crt developer.crt`（在**打包机**上做：NAS 或 CI）；
-4. CI 改成下载 fnpack 1.3.3 + 用 secrets 还原 key/crt + `cert import` → `build`；
-5. 每次发版前跑第六节自检（`META-INF` 三个文件 + 校验和不一致 0）。
+**签名落地方式：GitHub CI（已实现，2026-12-03）**
+
+打包机选 GitHub Actions（`ubuntu-24.04`，符合「必须 Linux」）：
+
+1. 本地跑 `bash scripts/fnos-signing-setup.sh keygen` 生成私钥与 CSR（默认在 `~/.fnos/`，私钥 600 权限、不入 Git）；
+2. 把 `~/.fnos/developer.csr` 上传到开发者平台换 `developer.crt`；
+3. `bash scripts/fnos-signing-setup.sh import /path/to/developer.crt` —— 校验有效期、本地 `fnpack cert import`（若本机 fnpack ≥1.3.3）、并把 `FNOS_DEV_KEY` / `FNOS_DEV_CRT` 写入仓库 Secrets（`gh secret set`，不打印内容）；
+4. CI 的 `fpk` job 已经改好：下载 **fnpack 1.3.3（sha256 校验）** → 若存在 `FNOS_DEV_KEY` 就 `cert import` → `build` 自动签名 → 跑 `scripts/verify-fpk-signature.py --require-signed`；
+5. 没有配 Secret 时 job 不会失败，只打一条 warning 产出未签名包（侧载照常可用）。
+
+**签名自检脚本**：`scripts/verify-fpk-signature.py`
+- 默认只报告；加 `--require-signed` 则未签名即失败（上架前用）。
+- 检查 `META-INF` 三件套齐全、`checksums.json` 里每个文件 sha256 与包内一致、manifest 的 appname/version/入口 ID（≤32 且与 ui/config 键一致）、manifest 无 CRLF。
+- 实测：对现有未签名包 `dist/FnMessageBot-2.10.1.fpk` 跑默认模式 → 通过（提示未签名）；加 `--require-signed` → 退出码 1 并列出缺失的三个 META-INF 文件。
