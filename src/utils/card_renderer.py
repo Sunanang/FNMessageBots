@@ -373,6 +373,20 @@ def _section(draw, pal, y: int, title: str, extra: str = "") -> int:
     return y + 44
 
 
+def _health_style(pal, status) -> Tuple[str, str]:
+    """盘健康状态的中文文案与配色；拿不到就如实显示 --。"""
+    raw = str(status or "").strip()
+    if raw in {"", "--", "—", "-", "N/A", "UNKNOWN", "None", "unknown"}:
+        return "--", pal["faint"]
+    if raw in {"健康", "PASSED", "OK", "GOOD"}:
+        return "健康", pal["ink3"]
+    if raw in {"异常", "FAILED", "BAD", "CRITICAL"}:
+        return "异常", pal["bad_fg"]
+    if raw in {"警告", "WARNING", "WARN"}:
+        return "警告", pal["warn_fg"]
+    return raw, pal["ink3"]
+
+
 def _disk_card(draw, pal, x, y, w, h, item: Dict[str, Any]) -> None:
     """一块盘一张卡：盘名·卷名 / 容量·温度 / 卷使用率进度条 + 余量。"""
     draw.rounded_rectangle((x, y, x + w, y + h), radius=16, fill=pal["panel"],
@@ -388,12 +402,18 @@ def _disk_card(draw, pal, x, y, w, h, item: Dict[str, Any]) -> None:
         draw.text((x + w - PANEL_PAD, y + 20), vol_name, font=_font(22), fill=pal["ink3"], anchor="ra")
     size = str(item.get("size") or "")
     temp = item.get("temp")
+    health_text, health_color = _health_style(pal, item.get("status"))
     if size:
         draw.text((x + PANEL_PAD, y + 56), size, font=_font(24), fill=pal["ink3"])
+    # 右侧：温度 · 健康状态（拿不到健康就显示 --，这一项不省略）
+    meta_x = x + w - PANEL_PAD
+    meta_font = _font(24)
+    draw.text((meta_x, y + 56), health_text, font=meta_font, fill=health_color, anchor="ra")
     if temp not in (None, "", "--"):
         hot = bool(item.get("hot"))
-        draw.text((x + w - PANEL_PAD, y + 56), f"{temp}°C", font=_font(24),
-               fill=pal["warn_fg"] if hot else pal["ink3"], anchor="ra")
+        draw.text((meta_x - _text_w(draw, health_text, meta_font) - 14, y + 56),
+                  f"{temp}°C", font=meta_font,
+                  fill=pal["warn_fg"] if hot else pal["ink3"], anchor="ra")
     if not vol:
         return
     used_pct = max(0.0, min(100.0, _as_float(vol.get("used_pct"))))
@@ -539,10 +559,11 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
                         "free_gb": free_gb,
                         "used_pct": max(0.0, min(100.0, (1 - free_gb / fs_size) * 100)),
                     }
-            disk_items.append({"name": name, "size": size, "temp": temp, "hot": hot, "vol": vol})
+            disk_items.append({"name": name, "size": size, "temp": temp, "hot": hot,
+                               "status": disk.get("status"), "vol": vol})
         if len(disks) > 6:
             disk_items.append({"name": f"另有 {len(disks) - 6} 块", "size": "", "temp": None,
-                               "hot": False, "vol": None})
+                               "hot": False, "status": None, "vol": None})
         loose_vols = [v for v in volumes if id(v) not in attached]
 
         ups = p.get("ups") if isinstance(p.get("ups"), dict) else {}

@@ -131,6 +131,49 @@ class _Resp:
     def json(self):
         return self._payload
 
+class DiskHealthTests(unittest.TestCase):
+    """盘卡要显示健康状态；拿不到就显示 --（用户明确要求，不做取舍省略）。"""
+
+    def test_health_mapping(self):
+        pal = card_renderer.palette("light")
+        cases = {
+            "健康": "健康", "PASSED": "健康", "OK": "健康",
+            "异常": "异常", "FAILED": "异常",
+            "警告": "警告", "WARNING": "警告",
+            "--": "--", "": "--", None: "--", "N/A": "--",
+        }
+        for raw, expected in cases.items():
+            with self.subTest(raw=raw):
+                text, _ = card_renderer._health_style(pal, raw)
+                self.assertEqual(text, expected)
+
+    def test_health_colors_differ(self):
+        pal = card_renderer.palette("light")
+        _, ok_color = card_renderer._health_style(pal, "健康")
+        _, bad_color = card_renderer._health_style(pal, "异常")
+        _, warn_color = card_renderer._health_style(pal, "警告")
+        _, dash_color = card_renderer._health_style(pal, "--")
+        self.assertNotEqual(ok_color, bad_color)
+        self.assertNotEqual(warn_color, bad_color)
+        self.assertNotEqual(dash_color, bad_color)
+
+    def test_health_state_changes_the_image(self):
+        base_payload = {"hostname": "NAS", "cpu_percent": 10.0,
+                        "disks": [{"device": "sda", "size_gb": 4000, "temp_c": "30",
+                                   "filesystem_size_gb": 4000, "free_gb": 2000,
+                                   "mount_point": "/vol1"}]}
+        healthy = card_renderer.render_patrol_card_full(
+            {**base_payload, "disks": [{**base_payload["disks"][0], "status": "健康"}]})
+        broken = card_renderer.render_patrol_card_full(
+            {**base_payload, "disks": [{**base_payload["disks"][0], "status": "异常"}]})
+        unknown = card_renderer.render_patrol_card_full(base_payload)
+        self.assertIsNotNone(healthy)
+        self.assertIsNotNone(broken)
+        self.assertIsNotNone(unknown)
+        self.assertNotEqual(healthy, broken, "健康与异常的图必须不同")
+        self.assertNotEqual(healthy, unknown, "有状态与无状态的图必须不同")
+
+
 class ConfigHotReloadTests(unittest.TestCase):
     """Web UI 勾了「巡检推送配图」并保存，运行中的进程必须立即生效（不用重启）。"""
 
