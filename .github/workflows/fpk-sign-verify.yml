@@ -4,6 +4,12 @@ name: FPK 签名校验（不发布）
 # 不推送镜像、不建 Release、不动官网——发版仍然走 publish.yml（只在 main 上跑）。
 
 on:
+  # workflow_dispatch 要求工作流已在默认分支上，所以先用 push 触发：
+  # 改这个文件本身就会跑一次（只在 dev 上，且不发布任何东西）。
+  push:
+    branches: [dev]
+    paths:
+      - '.github/workflows/fpk-sign-verify.yml'
   workflow_dispatch:
     inputs:
       ref:
@@ -22,7 +28,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.ref || 'dev' }}
+          ref: ${{ inputs.ref || github.ref_name || 'dev' }}
 
       - uses: actions/setup-python@v5
         with:
