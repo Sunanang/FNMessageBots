@@ -834,15 +834,12 @@ def _fnos_trim_version_stream_dpkg_status(path: Path, max_read_bytes: int = 64 *
     return ""
 
 
-def _read_update_status(enabled: bool = False) -> tuple:
+def _read_update_status() -> tuple:
     """查询是否有系统更新。
 
-    enabled=False（默认）时不联网，直接返回 ("不检查", "")；
-    enabled=True 时请求官方更新清单，返回 (True/False/None, 最新版本号)。
-    任何异常都返回 (None, "")，绝不猜。
+    巡检一旦运行就检查（不设独立开关）：请求官方更新清单，返回 (True/False/None, 最新版本号)。
+    任何异常都返回 (None, "")，绝不猜，也不影响巡检推送本身。
     """
-    if not enabled:
-        return ("不检查", "")
     try:
         from utils.system_update import check as _check_update
 
@@ -2992,9 +2989,7 @@ def _collect_patrol_payload(_cfg: Any, _state: Dict[str, Any]) -> Dict[str, Any]
     wan_ip = _pick_wan_ip()
     system_version = _read_system_version()
     fnos_version = _read_fnos_version(log_hint_v)
-    has_update, update_latest = _read_update_status(
-        bool(getattr(cfg, "system_update_check_enabled", False))
-    )
+    has_update, update_latest = _read_update_status()
     boot_ts = psutil.boot_time() if psutil else 0.0
     uptime = _fmt_uptime(time.time() - boot_ts) if boot_ts > 0 else "--"
     startup_time = _fmt_boot_time(boot_ts) if boot_ts > 0 else "--"

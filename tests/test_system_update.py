@@ -77,12 +77,22 @@ class CheckTests(unittest.TestCase):
         r = system_update.check(current_version="")
         self.assertEqual(r["status"], "unknown")
 
-    def test_patrol_reports_no_check_by_default(self):
-        """默认不联网：巡检的 has_update 必须是「不检查」而不是猜一个布尔。"""
+    def test_patrol_always_checks(self):
+        """巡检一跑就检查（没有独立开关）：拿到结果就用，拿不到就是 None。"""
         from monitor import nas_patrol
 
-        status, latest = nas_patrol._read_update_status(False)
-        self.assertEqual(status, "不检查")
+        with patch.object(system_update, "_fetch", return_value=MANIFEST), patch.object(
+                system_update, "read_local_version", return_value="1.2.1102"):
+            status, latest = nas_patrol._read_update_status()
+        self.assertIs(status, True)
+        self.assertEqual(latest, "1.2.1300")
+
+    def test_patrol_check_failure_is_none_not_guess(self):
+        from monitor import nas_patrol
+
+        with patch.object(system_update, "_fetch", side_effect=OSError("no network")):
+            status, latest = nas_patrol._read_update_status()
+        self.assertIsNone(status)
         self.assertEqual(latest, "")
 
 
