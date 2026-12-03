@@ -425,12 +425,7 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
                 pairs.append(("系统更新", f"有新版 {latest}" if latest else "有可用更新"))
             else:
                 pairs.append(("系统更新", "已是最新"))
-        elif isinstance(p.get("has_update"), str):
-            # 采集层明确说「不检查」= 配置里的开关没开
-            pairs.append(("系统更新", "未开启"))
-        else:
-            # 开了但查询失败/结果未知：说「未检查」，不谎报也留痕
-            pairs.append(("系统更新", "未检查"))
+        # 查询失败/结果未知时整行不画：宁可少一行，也不出现「未检查 / 未开启」这类占位词
         if have("lan_ip"):
             pairs.append(("局域网 IP", str(p["lan_ip"])))
         if have("wan_ip"):
