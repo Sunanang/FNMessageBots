@@ -34,6 +34,24 @@ class CardRendererTests(unittest.TestCase):
         png = card_renderer.render_patrol_card({"hostname": "NAS", "cpu": 10})
         self.assertIsNotNone(png)
 
+    def test_full_card_covers_all_payload_fields(self):
+        """全量卡要能吃下巡检 payload 的全部字段，并保持体积预算。"""
+        payload = dict(
+            hostname="NAS", lan_ip="192.168.1.13", wan_ip="1.2.3.4", system_version="i3",
+            fnos_version="fnOS 0.9.23", has_update=True, uptime_text="12 天", startup_time="2026-11-21 03:12",
+            ups={"present": True, "status": "OL", "battery": "100%", "load": "18%", "runtime": "42 分钟"},
+            disks=[{"name": "sda", "size": "4TB", "temp_c": "38"}],
+            cpu_percent=23.0, cpu_temp_c=41.0, mem_percent=61.0, disk_free_gb=3100.0,
+            missing_fields=[],
+        )
+        png = card_renderer.render_patrol_card_full(payload, collected_at="08:00", version="2.10.3")
+        self.assertIsNotNone(png)
+        self.assertLess(len(png), 300 * 1024)
+
+    def test_full_card_without_optional_fields_still_renders(self):
+        png = card_renderer.render_patrol_card_full({"hostname": "NAS", "cpu_percent": 12.0})
+        self.assertIsNotNone(png)
+
     def test_returns_none_when_pillow_missing(self):
         with patch.object(card_renderer, "_PIL_AVAILABLE", False):
             self.assertIsNone(card_renderer.render_patrol_card(PATROL))

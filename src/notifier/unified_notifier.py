@@ -1061,19 +1061,24 @@ class UnifiedNotifier:
         if mp is None or not getattr(mp, "wechat_webhook_url", ""):
             return False
         try:
-            from utils.card_renderer import render_patrol_card
+            from utils import card_renderer
 
-            data = {
-                "hostname": payload.get("hostname"),
-                "cpu": payload.get("cpu_percent"),
-                "mem": payload.get("mem_percent"),
-                "temp": payload.get("cpu_temp_c"),
-                "disk_free_gb": payload.get("disk_free_gb"),
-                "note": payload.get("uptime_text") or "",
-                "collected_at": timestamp or "",
-                "version": payload.get("app_version") or "",
-            }
-            png = render_patrol_card(data)
+            version = str(getattr(self.config, "app_version", "") or "")
+            # 优先画全量卡（系统/网络/磁盘/UPS 都在），失败退回精简卡
+            png = card_renderer.render_patrol_card_full(
+                payload, collected_at=timestamp or "", version=version
+            )
+            if not png:
+                png = card_renderer.render_patrol_card({
+                    "hostname": payload.get("hostname"),
+                    "cpu": payload.get("cpu_percent"),
+                    "mem": payload.get("mem_percent"),
+                    "temp": payload.get("cpu_temp_c"),
+                    "disk_free_gb": payload.get("disk_free_gb"),
+                    "note": payload.get("uptime_text") or "",
+                    "collected_at": timestamp or "",
+                    "version": version,
+                })
             if not png:
                 self.logger.debug("巡检卡片渲染不可用，跳过配图")
                 return False
