@@ -371,8 +371,14 @@ def _disk_card(draw, pal, x, y, w, h, item: Dict[str, Any]) -> None:
     if inner > 12:
         draw.rounded_rectangle((bar_x0, bar_y, bar_x0 + inner, bar_y + CELL_BAR_H), radius=6,
                             fill=_bar_color(pal, used_pct))
-    text = (f"已用 {used_pct:.0f}% · 余 {_fmt_capacity(vol.get('free_gb'))}"
-            f" / 共 {_fmt_capacity(vol.get('total_gb'))}")
+    # 文案与进度条同一维度：已用百分比 · 已用容量 / 总容量（不再出现"余"字）
+    total_gb = float(vol.get("total_gb") or 0)
+    free_gb = float(vol.get("free_gb") or 0)
+    used_gb = total_gb - free_gb if total_gb > 0 else 0.0
+    if used_gb < 0:
+        used_gb = 0.0
+    text = (f"已用 {used_pct:.0f}% · {_fmt_capacity(used_gb)}"
+            f" / 共 {_fmt_capacity(total_gb)}")
     draw.text((x + PANEL_PAD, y + h - 38), text, font=_font(21), fill=pal["ink3"])
 
 
