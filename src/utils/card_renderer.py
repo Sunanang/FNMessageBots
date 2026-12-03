@@ -343,6 +343,38 @@ def _chip(draw, pal, x, y, w, h, name: str, meta: str, hot: bool) -> None:
               fill=pal["warn_fg"] if hot else pal["ink3"])
 
 
+def _disk_card(draw, pal, x, y, w, h, item: Dict[str, Any]) -> None:
+    """一块盘一张卡：盘名·卷名 / 容量·温度 / 卷使用率进度条 + 余量。"""
+    draw.rounded_rectangle((x, y, x + w, y + h), radius=16, fill=pal["panel"],
+                           outline=pal["panel_line"], width=2 if pal["panel_line"] else 0)
+    name = str(item.get("name") or "盘")
+    vol = item.get("vol") or None
+    draw.text((x + PANEL_PAD, y + 16), name, font=_font(28), fill=pal["ink"])
+    if vol:
+        vol_name = str(vol.get("name") or "")
+        draw.text((x + w - PANEL_PAD, y + 20), vol_name, font=_font(22), fill=pal["ink3"], anchor="ra")
+    size = str(item.get("size") or "")
+    temp = item.get("temp")
+    if size:
+        draw.text((x + PANEL_PAD, y + 56), size, font=_font(24), fill=pal["ink3"])
+    if temp not in (None, "", "--"):
+        hot = bool(item.get("hot"))
+        draw.text((x + w - PANEL_PAD, y + 56), f"{temp}°C", font=_font(24),
+               fill=pal["warn_fg"] if hot else pal["ink3"], anchor="ra")
+    if not vol:
+        return
+    used_pct = max(0.0, min(100.0, float(vol.get("used_pct") or 0)))
+    bar_y = y + h - 56
+    bar_x0, bar_x1 = x + PANEL_PAD, x + w - PANEL_PAD
+    draw.rounded_rectangle((bar_x0, bar_y, bar_x1, bar_y + CELL_BAR_H), radius=6, fill=pal["track"])
+    inner = int((bar_x1 - bar_x0) * used_pct / 100)
+    if inner > 12:
+        draw.rounded_rectangle((bar_x0, bar_y, bar_x0 + inner, bar_y + CELL_BAR_H), radius=6,
+                            fill=_bar_color(pal, used_pct))
+    text = f"{used_pct:.0f}% · 余 {_fmt_capacity(vol.get('free_gb'))} / 共 {_fmt_capacity(vol.get('total_gb'))}"
+    draw.text((x + PANEL_PAD, y + h - 38), text, font=_font(21), fill=pal["ink3"])
+
+
 def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", version: str = "",
                             theme: str = "light") -> Optional[bytes]:
     """全量巡检卡；theme 支持 light / dark。缺的字段整块不画，绝不编数据。"""
@@ -355,6 +387,8 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
         def have(key: str) -> bool:
             return p.get(key) not in (None, "", "--", "—")
 
+        volumes = [v for v in (p.get("volumes") or []) if isinstance(v, dict)][:6]
+
         cells: List[Tuple[str, str, str, Optional[float]]] = []
         if have("cpu_percent"):
             cells.append(("CPU", f"{float(p['cpu_percent']):.0f}", "%", float(p["cpu_percent"])))
@@ -362,16 +396,14 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
             cells.append(("内存", f"{float(p['mem_percent']):.0f}", "%", float(p["mem_percent"])))
         if have("cpu_temp_c"):
             cells.append(("CPU 温度", f"{float(p['cpu_temp_c']):.0f}", "°C", min(100.0, float(p["cpu_temp_c"]))))
-        volumes = [v for v in (p.get("volumes") or []) if isinstance(v, dict)][:4]
         if volumes:
-            # 有存储空间明细时，余量块按「总量-剩余」算使用率，这样进度条才有意义
             total_gb = sum(float(v.get("total_gb") or 0) for v in volumes)
             free_gb = sum(float(v.get("free_gb") or 0) for v in volumes)
             if total_gb > 0:
                 used_pct = max(0.0, min(100.0, (1 - free_gb / total_gb) * 100))
                 text = _fmt_capacity(free_gb)
                 cells.append(("磁盘余量", text.split()[0], text.split()[1], used_pct))
-        if have("disk_free_gb") and not volumes:
+        elif have("disk_free_gb"):
             free = float(p["disk_free_gb"])
             cells.append(("磁盘余量", f"{free / 1024:.1f}" if free >= 1024 else f"{free:.0f}",
                           "TB" if free >= 1024 else "GB", None))
@@ -401,27 +433,35 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
                 pairs.append(("系统更新", "已是最新"))
         pair_rows = (len(pairs) + 1) // 2
 
+        # 盘 ↔ 卷 对应：卷里带 disk 字段（由 lsblk 解析），对应上的盘卡里画卷的使用率
+        vol_by_disk: Dict[str, Dict[str, Any]] = {}
+        for vol in volumes:
+            key = str(vol.get("disk") or "").strip()
+            if key:
+                vol_by_disk[key] = vol
+        attached = {id(v) for v in vol_by_disk.values()}
+
         disks = [d for d in (p.get("disks") or []) if isinstance(d, dict)]
-        chips: List[Tuple[str, str, bool]] = []
+        disk_items: List[Dict[str, Any]] = []
         for disk in disks[:6]:
             name = str(disk.get("name") or disk.get("dev") or disk.get("device") or "盘")
-            bits: List[str] = []
+            size = ""
             for key in ("size", "capacity"):
                 if disk.get(key):
-                    bits.append(str(disk[key]))
+                    size = str(disk[key])
                     break
             temp = disk.get("temp_c")
             hot = False
-            if temp not in (None, "", "--"):
-                bits.append(f"{temp}°C")
-                try:
-                    hot = float(temp) >= 50
-                except (TypeError, ValueError):
-                    hot = False
-            chips.append((name, " · ".join(bits) or "—", hot))
+            try:
+                hot = float(temp) >= 50 if temp not in (None, "", "--") else False
+            except (TypeError, ValueError):
+                hot = False
+            disk_items.append({"name": name, "size": size, "temp": temp, "hot": hot,
+                               "vol": vol_by_disk.get(name)})
         if len(disks) > 6:
-            chips.append((f"另有 {len(disks) - 6} 块", "未展开", False))
-        chip_rows = (len(chips) + 1) // 2
+            disk_items.append({"name": f"另有 {len(disks) - 6} 块", "size": "", "temp": None,
+                               "hot": False, "vol": None})
+        loose_vols = [v for v in volumes if id(v) not in attached]
 
         ups = p.get("ups") if isinstance(p.get("ups"), dict) else {}
         ups_left = ups_right = ""
@@ -449,23 +489,25 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
         probe = ImageDraw.Draw(Image.new("RGB", (10, 10)))
         cell_h = (CELL_PAD * 2 + _text_height(probe, CELL_LABEL_SIZE) + GAP_LABEL_VALUE
                   + _text_height(probe, CELL_VALUE_SIZE) + GAP_VALUE_BAR + CELL_BAR_H)
-        chip_h = PANEL_PAD * 2 + _text_height(probe, 26) + 6 + _text_height(probe, 22)
+        disk_card_h = (24 + _text_height(probe, 28) + 6 + _text_height(probe, 24)
+                       + 16 + CELL_BAR_H + 8 + _text_height(probe, 21) + 22)
         vol_row_h = _text_height(probe, 28) + 10 + CELL_BAR_H + 26
         cell_rows = (len(cells) + 1) // 2 if cells else 0
+        disk_rows = (len(disk_items) + 1) // 2 if disk_items else 0
 
         body = 0
         if cell_rows:
             body += cell_rows * cell_h + (cell_rows - 1) * GAP + 32
         if pairs:
             body += 44 + pair_rows * PANEL_H + (pair_rows - 1) * ROW_GAP + SEC_GAP
-        if volumes or chips:
+        if disk_items or loose_vols:
             body += 44
-            if volumes:
-                body += len(volumes) * vol_row_h
-            if volumes and chips:
-                body += 12
-            if chips:
-                body += chip_rows * chip_h + (chip_rows - 1) * ROW_GAP
+            if disk_rows:
+                body += disk_rows * disk_card_h + (disk_rows - 1) * ROW_GAP
+            if loose_vols:
+                if disk_rows:
+                    body += 12
+                body += len(loose_vols) * vol_row_h
             body += SEC_GAP
         if ups_left:
             body += 44 + 88 + SEC_GAP
@@ -475,17 +517,13 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
         img = _bg_image(CARD_W, h, pal)
         d = ImageDraw.Draw(img)
 
-        # 顶部品牌渐变条（深色主题才有）
         if pal.get("strip"):
-            from PIL import ImageDraw as _ID  # noqa: F401
-            x0 = 0
             steps = CARD_W
             c1 = tuple(int(pal["strip"][0][i:i + 2], 16) for i in (1, 3, 5))
             c2 = tuple(int(pal["strip"][1][i:i + 2], 16) for i in (1, 3, 5))
             for x in range(steps):
                 t = x / max(1, steps - 1)
-                d.line((x0 + x, 0, x0 + x, 5),
-                       fill=tuple(int(c1[i] + (c2[i] - c1[i]) * t) for i in range(3)))
+                d.line((x, 0, x, 5), fill=tuple(int(c1[i] + (c2[i] - c1[i]) * t) for i in range(3)))
 
         hostname = str(p.get("hostname") or "NAS")
         worst = max((pct for _, _, _, pct in cells if pct is not None), default=0.0)
@@ -527,21 +565,29 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
                        full_w if solo else cell_w, PANEL_H, label, value, accent)
             y += pair_rows * PANEL_H + (pair_rows - 1) * ROW_GAP + SEC_GAP
 
-        if volumes or chips:
+        if disk_items or loose_vols:
             bits = []
-            if volumes:
-                bits.append(f"{len(volumes)} 个空间")
             if disks:
                 bits.append(f"{len(disks)} 块盘")
-            y = _section(d, pal, y, "存储", " · ".join(bits))
             if volumes:
+                bits.append(f"{len(volumes)} 个空间")
+            y = _section(d, pal, y, "存储", " · ".join(bits))
+            if disk_items:
+                card_w = (CARD_W - PAD * 2 - GAP) // 2
+                for idx, item in enumerate(disk_items):
+                    r, c = divmod(idx, 2)
+                    _disk_card(d, pal, PAD + c * (card_w + GAP), y + r * (disk_card_h + ROW_GAP),
+                               card_w, disk_card_h, item)
+                y += disk_rows * disk_card_h + (disk_rows - 1) * ROW_GAP
+            if loose_vols:
+                if disk_items:
+                    y += 12
                 bar_w = CARD_W - PAD * 2
-                for vol in volumes:
+                for vol in loose_vols:
                     used_pct = max(0.0, min(100.0, float(vol.get("used_pct") or 0)))
-                    label = str(vol.get("name") or "存储")
                     right = (f"{used_pct:.0f}% · 余 {_fmt_capacity(vol.get('free_gb'))}"
                              f" / 共 {_fmt_capacity(vol.get('total_gb'))}")
-                    d.text((PAD, y), label, font=_font(28), fill=pal["ink"])
+                    d.text((PAD, y), str(vol.get("name") or "存储"), font=_font(28), fill=pal["ink"])
                     d.text((CARD_W - PAD, y + 2), right, font=_font(24), fill=pal["ink3"], anchor="ra")
                     bar_y = y + 40
                     d.rounded_rectangle((PAD, bar_y, PAD + bar_w, bar_y + CELL_BAR_H), radius=6,
@@ -551,15 +597,6 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
                         d.rounded_rectangle((PAD, bar_y, PAD + inner, bar_y + CELL_BAR_H),
                                             radius=6, fill=_bar_color(pal, used_pct))
                     y += vol_row_h
-            if volumes and chips:
-                y += 12
-            if chips:
-                chip_w = (CARD_W - PAD * 2 - GAP) // 2
-                for idx, (name, meta, hot) in enumerate(chips):
-                    r, c = divmod(idx, 2)
-                    _chip(d, pal, PAD + c * (chip_w + GAP), y + r * (chip_h + ROW_GAP),
-                          chip_w, chip_h, name, meta, hot)
-                y += chip_rows * chip_h + (chip_rows - 1) * ROW_GAP
             y += SEC_GAP
 
         if ups_left:
@@ -594,9 +631,9 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
             d.text((CARD_W - PAD, y + 18), f"v{v.lstrip('v')}", font=_font(22),
                    fill=pal["faint"], anchor="ra")
 
-        # 深色主题给进度条加一层柔光（只此一处，避免满屏发光）
-        if pal.get("glow"):
+        if pal.get("glow") and cells:
             boxes = []
+            cell_w = (CARD_W - PAD * 2 - GAP) // 2
             for idx, (_, _, _, pct) in enumerate(cells):
                 if pct is None:
                     continue

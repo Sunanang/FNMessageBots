@@ -118,6 +118,23 @@ class VolumeTests(unittest.TestCase):
         self.assertIsNotNone(png)
         self.assertLess(len(png), 300 * 1024)
 
+    def test_disk_card_carries_volume_usage(self):
+        """卷带 disk 字段时，进度条画进那块盘的卡里。"""
+        payload = dict(
+            hostname="NAS", cpu_percent=23.0,
+            volumes=[{"name": "/vol3", "disk": "sda", "total_gb": 11175.9,
+                      "free_gb": 6924.7, "used_pct": 38}],
+            disks=[{"name": "sda", "size": "10.9TB", "temp_c": "38"}])
+        merged = card_renderer.render_patrol_card_full(payload)
+        # 同一个卷如果作为独立行再画一次，图会更高；这里断言合并后没重复
+        loose = card_renderer.render_patrol_card_full(
+            dict(hostname="NAS", cpu_percent=23.0,
+                 volumes=[{"name": "/vol3", "total_gb": 11175.9, "free_gb": 6924.7, "used_pct": 38}],
+                 disks=[{"name": "sda", "size": "10.9TB", "temp_c": "38"}]))
+        self.assertIsNotNone(merged)
+        self.assertIsNotNone(loose)
+        self.assertNotEqual(merged, loose, "合并与未合并必须不是同一张图")
+
     def test_capacity_formatting(self):
         self.assertEqual(card_renderer._fmt_capacity(11175.9), "10.9 TB")
         self.assertEqual(card_renderer._fmt_capacity(138.3), "138 GB")

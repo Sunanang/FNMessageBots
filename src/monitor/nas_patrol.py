@@ -2900,6 +2900,45 @@ def _collect_disk_items() -> List[Dict[str, str]]:
     return items
 
 
+def _lsblk_mount_to_disk() -> Dict[str, str]:
+    """返回 {挂载点: 整盘名}，例如 {"/vol3": "sda"}。
+
+    用一次 lsblk --json 拿整棵块设备树，沿父节点上溯到 type=disk 的那一层。
+    拿不到就返回空字典（卡片会退化成「卷」「盘」两组分别显示）。
+    """
+    mapping: Dict[str, str] = {}
+    lsblk = _resolve_cmd("lsblk")
+    if not lsblk:
+        return mapping
+    try:
+        proc = subprocess.run(
+            [lsblk, "--json", "--output", "NAME,TYPE,MOUNTPOINT"],
+            capture_output=True, text=True, timeout=10,
+        )
+        if proc.returncode != 0 or not proc.stdout.strip():
+            return mapping
+        data = json.loads(proc.stdout)
+    except Exception:
+        return mapping
+    devices = data.get("blockdevices") or []
+
+    def walk(node: Dict[str, Any], disk: str = "") -> None:
+        name = str(node.get("name") or "")
+        kind = str(node.get("type") or "")
+        current_disk = name if kind == "disk" else disk
+        mount = node.get("mountpoint")
+        if mount and current_disk:
+            mapping.setdefault(str(mount), current_disk)
+        for child in node.get("children") or []:
+            if isinstance(child, dict):
+                walk(child, current_disk)
+
+    for device in devices:
+        if isinstance(device, dict):
+            walk(device)
+    return mapping
+
+
 def _collect_volumes(limit: int = 4) -> List[Dict[str, Any]]:
     """采集存储空间（/vol1、/vol2…）的总量、剩余与使用率。
 
@@ -2910,6 +2949,7 @@ def _collect_volumes(limit: int = 4) -> List[Dict[str, Any]]:
     if psutil is None:
         return out
     pattern = re.compile(r"^/vol\d+$")
+    mount_to_disk = _lsblk_mount_to_disk()
     seen = set()
     try:
         for part in psutil.disk_partitions(all=False):
@@ -2925,6 +2965,7 @@ def _collect_volumes(limit: int = 4) -> List[Dict[str, Any]]:
             seen.add(mount)
             out.append({
                 "name": mount,
+                "disk": mount_to_disk.get(mount, ""),
                 "total_gb": round(usage.total / 1024 ** 3, 1),
                 "free_gb": round(usage.free / 1024 ** 3, 1),
                 "used_pct": round(usage.percent),
