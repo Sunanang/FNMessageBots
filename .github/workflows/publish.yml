@@ -146,10 +146,10 @@ jobs:
           git rebase origin/dev
           git push origin dev
 
-          # GITHUB_TOKEN 的推送不会创建 workflow run（GitHub 防递归触发），
-          # 所以这里手动派发一次 dev CI，让这个 head 也有「Development tests」检查。
-          gh workflow run dev-ci.yml --ref dev \
-            || echo '::warning::dev-ci 派发失败，同步 PR 可能需要手动重跑检查'
+          # 注意：GITHUB_TOKEN 的推送不会触发 workflow，本 PR 因此缺必需检查。
+          # 不能用 run dev-ci"派发"绕过：手动派发与 push 同属一个 concurrency 组，
+          # 会把 push 那次 run 取消掉，反而在提交上留下 cancelled/failed 的检查记录。
+          # 彻底解决需要改用 PAT / GitHub App token 推送（会自然触发 CI 并生成 PR 检查）。
 
           # 已经有同标题的 PR 时不再重复开
           if gh pr list --base main --head dev --state open --json title -q '.[].title' | grep -qF "官网下载区同步到 ${TAG}"; then
