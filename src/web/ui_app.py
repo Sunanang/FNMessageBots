@@ -211,6 +211,25 @@ def _client_key() -> str:
     return f"gateway:{gw['uid']}" if gw is not None else client_address(request.environ)
 
 
+# 安装向导 / Docker 预置密码可能残留在进程环境；读完后立刻清掉，避免被本机其它进程读到。
+_SENSITIVE_ENV_KEYS = (
+    "wizard_web_password",
+    "wizard_web_password_confirm",
+    "FNMB_WEB_PASSWORD",
+    "FNMB_PW",
+    "FNMB_PW2",
+)
+
+
+def scrub_sensitive_env(*, keep_fnmb_web_password: bool = False) -> None:
+    """清除进程环境中的明文密码类变量（不影响已写入 config 的哈希）。"""
+    for key in _SENSITIVE_ENV_KEYS:
+        if keep_fnmb_web_password and key == "FNMB_WEB_PASSWORD":
+            continue
+        if key in os.environ:
+            os.environ.pop(key, None)
+
+
 @_config_transaction
 def _apply_initial_password_from_env() -> None:
     """FNMB_WEB_PASSWORD：未设密码时用作初始密码（手装 Docker 可在 compose 中预置）。"""
@@ -278,6 +297,8 @@ def create_app(on_config_saved=None) -> Flask:
     icon_url = f"assets/icons/app-icon.png?v={icon_ver}" if icon_ver else ""
     favicon_url = f"favicon.ico?v={icon_ver}" if icon_ver else ""
     _apply_initial_password_from_env()
+    # 配置损坏时密码写不进去，保留 FNMB_WEB_PASSWORD 供修好后重试 create_app
+    scrub_sensitive_env(keep_fnmb_web_password=bool(_current_config_load_error()))
     if not _has_password_set():
         _setup_codes.ensure()
     assets_dir = ASSETS_DIR

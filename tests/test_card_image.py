@@ -863,18 +863,46 @@ class PatrolCardToggleTests(unittest.TestCase):
 
     def test_sends_image_when_enabled(self):
         notifier = self._notifier(True)
-        self.assertTrue(notifier.send_patrol_card_image(PATROL, "08:00"))
+        with patch("utils.push_stats.record") as stats, \
+             patch("utils.push_history.add_record") as history:
+            self.assertTrue(notifier.send_patrol_card_image(PATROL, "08:00"))
         notifier.multi_platform_notifier._send_wechat_image.assert_called_once()
+        stats.assert_called_once_with(True)
+        history.assert_called_once()
+        kwargs = history.call_args.kwargs
+        self.assertTrue(kwargs.get("success"))
+        self.assertEqual(kwargs.get("event_type"), "NAS_PATROL_REPORT")
+        self.assertIn("巡检配图", kwargs.get("summary") or "")
+        self.assertEqual((kwargs.get("detail") or {}).get("kind"), "patrol_card_image")
 
     def test_skips_image_when_disabled(self):
         notifier = self._notifier(False)
-        self.assertFalse(notifier.send_patrol_card_image(PATROL, "08:00"))
+        with patch("utils.push_stats.record") as stats, \
+             patch("utils.push_history.add_record") as history:
+            self.assertFalse(notifier.send_patrol_card_image(PATROL, "08:00"))
         notifier.multi_platform_notifier._send_wechat_image.assert_not_called()
+        stats.assert_not_called()
+        history.assert_not_called()
 
     def test_image_failure_is_not_fatal(self):
         notifier = self._notifier(True)
         notifier.multi_platform_notifier._send_wechat_image = Mock(return_value=(False, {}))
-        self.assertFalse(notifier.send_patrol_card_image(PATROL, "08:00"))
+        with patch("utils.push_stats.record") as stats, \
+             patch("utils.push_history.add_record") as history:
+            self.assertFalse(notifier.send_patrol_card_image(PATROL, "08:00"))
+        stats.assert_not_called()
+        history.assert_not_called()
+
+    def test_startup_quiet_skips_card_without_sending(self):
+        notifier = self._notifier(True)
+        quiet = SimpleNamespace(enabled=True, in_window=Mock(return_value=True))
+        notifier._startup_quiet = quiet
+        with patch("utils.push_stats.record") as stats, \
+             patch("utils.push_history.add_record") as history:
+            self.assertFalse(notifier.send_patrol_card_image(PATROL, "08:00"))
+        notifier.multi_platform_notifier._send_wechat_image.assert_not_called()
+        stats.assert_not_called()
+        history.assert_not_called()
 
     def test_card_image_injects_real_app_version(self):
         """Config 没有 app_version 字段时，配图仍必须带上真实版本号。"""
@@ -883,7 +911,9 @@ class PatrolCardToggleTests(unittest.TestCase):
         notifier = self._notifier(True)
         self.assertFalse(hasattr(notifier.config, "app_version"))
         with patch.object(card_renderer, "render_patrol_card_full",
-                          return_value=b"\x89PNG\r\n\x1a\n" + b"\0" * 64) as render:
+                          return_value=b"\x89PNG\r\n\x1a\n" + b"\0" * 64) as render, \
+             patch("utils.push_stats.record"), \
+             patch("utils.push_history.add_record"):
             self.assertTrue(notifier.send_patrol_card_image(PATROL, "08:00"))
         kwargs = render.call_args.kwargs
         self.assertEqual(kwargs.get("version"), get_app_version())

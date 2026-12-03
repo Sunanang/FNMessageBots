@@ -1210,6 +1210,9 @@ def main():
     """主函数"""
     # Docker 等容器里必须先按 TZ 调用 tzset，否则部分 naive 时间仍按 UTC
     apply_process_timezone()
+    # 向导明文密码可能被飞牛注入进程环境；FNMB_WEB_PASSWORD 留给 create_app 预置后再 scrub
+    for _k in ("wizard_web_password", "wizard_web_password_confirm", "FNMB_PW", "FNMB_PW2"):
+        os.environ.pop(_k, None)
     app = Application()
     app.run()
     raise SystemExit(getattr(app, "_exit_code", 0))
