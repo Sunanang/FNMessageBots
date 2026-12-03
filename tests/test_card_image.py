@@ -165,6 +165,35 @@ class DiskHealthTests(unittest.TestCase):
         self.assertEqual(card_renderer._health_dot_color(pal, "警告"), pal["warn_fg"])
         self.assertEqual(card_renderer._health_dot_color(pal, "--"), pal["faint"])
 
+    def test_health_dot_is_vertically_centered_with_text(self):
+        """像素级验收：圆点中心要和相邻状态文字的墨迹中心对齐（用户反馈过没居中）。"""
+        import io
+
+        from PIL import Image
+
+        png = card_renderer.render_patrol_card_full(
+            {"disks": [{"device": "sda", "size_gb": 4000, "temp_c": "30", "status": "健康"}]})
+        im = Image.open(io.BytesIO(png)).convert("RGB")
+        px = im.load()
+        card_x0, card_x1 = card_renderer.PAD, card_renderer.PAD + 482
+        row_y0, row_y1 = card_renderer.PAD + 169, card_renderer.PAD + 229  # 第一张盘卡的行1
+        dot, other = [], []
+        for yy in range(row_y0, row_y1):
+            for xx in range(card_x0, card_x1):
+                r, g, b = px[xx, yy]
+                if g > r + 35 and g > b + 10:      # 青色圆点
+                    dot.append((xx, yy))
+                elif max(r, g, b) < 200:           # 文字像素
+                    other.append((xx, yy))
+        self.assertTrue(dot, "没找到状态圆点")
+        dot_max_x = max(p[0] for p in dot)
+        word = [p for p in other if p[0] > dot_max_x + 2]
+        self.assertTrue(word, "圆点右侧没有状态文字")
+        dot_cy = sum(p[1] for p in dot) / len(dot)
+        word_cy = sum(p[1] for p in word) / len(word)
+        self.assertLess(abs(dot_cy - word_cy), 1.5,
+                        f"圆点与文字没垂直居中：{dot_cy:.1f} vs {word_cy:.1f}")
+
     def test_health_state_changes_the_image(self):
         base_payload = {"hostname": "NAS", "cpu_percent": 10.0,
                         "disks": [{"device": "sda", "size_gb": 4000, "temp_c": "30",

@@ -407,18 +407,23 @@ def _disk_card(draw, pal, x, y, w, h, item: Dict[str, Any]) -> None:
     health_text, health_color = _health_style(pal, item.get("status"))
 
     # 行1：盘名（左）+ 状态胶囊（右）——「这块盘是谁」与「它好不好」放在一起
+    name_font = _font(28)
     badge_font = _font(22)
     badge_w = _text_w(draw, health_text, badge_font)
     dot_r = 5
     state_w = dot_r * 2 + 10 + badge_w
-    draw.text((x + PANEL_PAD, y + 14),
-              _clip(draw, name, _font(28), w - PANEL_PAD * 2 - state_w - 16),
-              font=_font(28), fill=pal["ink"])
-    dot_cy = y + 14 + _text_height(draw, 28) // 2 - 1
+    name_text = _clip(draw, name, name_font, w - PANEL_PAD * 2 - state_w - 16)
+    draw.text((x + PANEL_PAD, y + 14), name_text, font=name_font, fill=pal["ink"])
+
+    # 圆点与状态文字都要对齐到「盘名文字的墨迹中心」，而不是笼统的行高一半
+    name_ink = draw.textbbox((0, 0), name_text, font=name_font)
+    row_cy = y + 14 + (name_ink[1] + name_ink[3]) / 2
+    badge_ink = draw.textbbox((0, 0), health_text, font=badge_font)
+    badge_y = row_cy - (badge_ink[1] + badge_ink[3]) / 2
     dot_cx = x + w - PANEL_PAD - state_w + dot_r
-    draw.ellipse((dot_cx - dot_r, dot_cy - dot_r, dot_cx + dot_r, dot_cy + dot_r),
+    draw.ellipse((dot_cx - dot_r, row_cy - dot_r, dot_cx + dot_r, row_cy + dot_r),
                  fill=_health_dot_color(pal, item.get("status")))
-    draw.text((dot_cx + dot_r + 10, y + 14), health_text, font=badge_font, fill=health_color)
+    draw.text((dot_cx + dot_r + 10, badge_y), health_text, font=badge_font, fill=health_color)
 
     # 行2：容量 · 温度（左） / 卷名（右）——都是规格，放一行
     spec = size
