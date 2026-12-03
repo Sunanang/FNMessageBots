@@ -9,6 +9,9 @@ on:
       - 'website/**'
       - 'docs/**'
       - '**.md'
+      # 只改 CI 配置也不重新发版：否则每修一次工作流就会重建同版本安装包，
+      # 再生成一个官网同步 PR，形成"发版→同步→再发版"的循环。CI 改动由 PR 上的 dev-ci 验证。
+      - '.github/**'
   workflow_dispatch:
 
 permissions:
@@ -118,13 +121,19 @@ jobs:
       contents: write
       pull-requests: write
     env:
-      GH_TOKEN: ${{ github.token }}
+      # 用 PAT 而不是 GITHUB_TOKEN：GITHUB_TOKEN 推送到 dev 的提交不会触发任何 workflow，
+      # 同步 PR 的 head 于是永远缺「Development tests」「Main must come from dev」两项必需检查，
+      # 只能靠人工推一个 docs 提交去“踢”它。PAT 的推送会正常触发 CI，PR 自己就能合并。
+      # 未配置 RELEASE_TOKEN 时回退到 GITHUB_TOKEN（功能不变，只是仍需人工踢）。
+      GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: dev
           fetch-depth: 0
+          # checkout 用同一个 PAT，后续 git push 才会带上它（persist-credentials 默认 true）
+          token: ${{ secrets.RELEASE_TOKEN || github.token }}
 
       - name: Pull the newest installers into website/downloads
         run: bash scripts/sync-website-downloads.sh
