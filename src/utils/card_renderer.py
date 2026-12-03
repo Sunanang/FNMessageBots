@@ -387,6 +387,14 @@ def _health_style(pal, status) -> Tuple[str, str]:
     return raw, pal["ink3"]
 
 
+def _health_dot_color(pal, status):
+    """状态圆点：健康用强调色（青），其余与文字同色，拿不到就是灰色。"""
+    text, color = _health_style(pal, status)
+    if text == "健康":
+        return pal["accent"]
+    return color
+
+
 def _disk_card(draw, pal, x, y, w, h, item: Dict[str, Any]) -> None:
     """一块盘一张卡：盘名·卷名 / 容量·温度 / 卷使用率进度条 + 余量。"""
     draw.rounded_rectangle((x, y, x + w, y + h), radius=16, fill=pal["panel"],
@@ -394,26 +402,34 @@ def _disk_card(draw, pal, x, y, w, h, item: Dict[str, Any]) -> None:
     name = str(item.get("name") or "盘")
     vol = item.get("vol") or None
     vol_name = str(vol.get("name") or "") if vol else ""
-    vol_w = _text_w(draw, vol_name, _font(22)) + (16 if vol_name else 0)
-    draw.text((x + PANEL_PAD, y + 16),
-              _clip(draw, name, _font(28), w - PANEL_PAD * 2 - vol_w),
-              font=_font(28), fill=pal["ink"])
-    if vol_name:
-        draw.text((x + w - PANEL_PAD, y + 20), vol_name, font=_font(22), fill=pal["ink3"], anchor="ra")
     size = str(item.get("size") or "")
     temp = item.get("temp")
     health_text, health_color = _health_style(pal, item.get("status"))
-    if size:
-        draw.text((x + PANEL_PAD, y + 56), size, font=_font(24), fill=pal["ink3"])
-    # 右侧：温度 · 健康状态（拿不到健康就显示 --，这一项不省略）
-    meta_x = x + w - PANEL_PAD
-    meta_font = _font(24)
-    draw.text((meta_x, y + 56), health_text, font=meta_font, fill=health_color, anchor="ra")
+
+    # 行1：盘名（左）+ 状态胶囊（右）——「这块盘是谁」与「它好不好」放在一起
+    badge_font = _font(22)
+    badge_w = _text_w(draw, health_text, badge_font)
+    dot_r = 5
+    state_w = dot_r * 2 + 10 + badge_w
+    draw.text((x + PANEL_PAD, y + 14),
+              _clip(draw, name, _font(28), w - PANEL_PAD * 2 - state_w - 16),
+              font=_font(28), fill=pal["ink"])
+    dot_cy = y + 14 + _text_height(draw, 28) // 2 - 1
+    dot_cx = x + w - PANEL_PAD - state_w + dot_r
+    draw.ellipse((dot_cx - dot_r, dot_cy - dot_r, dot_cx + dot_r, dot_cy + dot_r),
+                 fill=_health_dot_color(pal, item.get("status")))
+    draw.text((dot_cx + dot_r + 10, y + 14), health_text, font=badge_font, fill=health_color)
+
+    # 行2：容量 · 温度（左） / 卷名（右）——都是规格，放一行
+    spec = size
     if temp not in (None, "", "--"):
-        hot = bool(item.get("hot"))
-        draw.text((meta_x - _text_w(draw, health_text, meta_font) - 14, y + 56),
-                  f"{temp}°C", font=meta_font,
-                  fill=pal["warn_fg"] if hot else pal["ink3"], anchor="ra")
+        spec = f"{spec} · {temp}°C" if spec else f"{temp}°C"
+    if spec:
+        draw.text((x + PANEL_PAD, y + 56), spec, font=_font(24), fill=pal["ink3"])
+    if vol_name:
+        draw.text((x + w - PANEL_PAD, y + 58), _clip(draw, vol_name, _font(22),
+                  w - PANEL_PAD * 2 - (_text_w(draw, spec, _font(24)) + 16)),
+                  font=_font(22), fill=pal["ink3"], anchor="ra")
     if not vol:
         return
     used_pct = max(0.0, min(100.0, _as_float(vol.get("used_pct"))))

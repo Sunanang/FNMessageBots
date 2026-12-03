@@ -157,6 +157,14 @@ class DiskHealthTests(unittest.TestCase):
         self.assertNotEqual(warn_color, bad_color)
         self.assertNotEqual(dash_color, bad_color)
 
+    def test_health_dot_uses_accent_when_healthy(self):
+        """健康用青点（强调色）；异常/警告与文字同色；拿不到是灰。"""
+        pal = card_renderer.palette("light")
+        self.assertEqual(card_renderer._health_dot_color(pal, "健康"), pal["accent"])
+        self.assertEqual(card_renderer._health_dot_color(pal, "异常"), pal["bad_fg"])
+        self.assertEqual(card_renderer._health_dot_color(pal, "警告"), pal["warn_fg"])
+        self.assertEqual(card_renderer._health_dot_color(pal, "--"), pal["faint"])
+
     def test_health_state_changes_the_image(self):
         base_payload = {"hostname": "NAS", "cpu_percent": 10.0,
                         "disks": [{"device": "sda", "size_gb": 4000, "temp_c": "30",
