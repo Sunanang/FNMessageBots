@@ -5,6 +5,9 @@ on:
     branches: [dev]
   pull_request:
     branches: [main]
+  # 供发版流水线手动派发：GITHUB_TOKEN 推送到 dev 的提交不会触发 workflow，
+  # 没有派发的话 bot 提交的 head 永远缺必需检查，同步 PR 会一直 BLOCKED。
+  workflow_dispatch:
 
 permissions:
   contents: read
