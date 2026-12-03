@@ -539,7 +539,7 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
 
         d.rounded_rectangle((PAD, 40, PAD + 72, 112), radius=18, fill=pal["avatar"])
         d.text((PAD + 36, 76), "牛", font=_font(36), fill=pal["avatar_fg"], anchor="mm")
-        d.text((PAD + 92, 38), "飞牛NAS · 健康巡检", font=_font(23), fill=pal["ink3"])
+        d.text((PAD + 92, 38), "日志推送 · 健康巡检", font=_font(23), fill=pal["ink3"])
         d.text((PAD + 92, 66), hostname, font=_font(44), fill=pal["ink"])
         bf = _font(26)
         bw = _text_w(d, badge_text, bf)
