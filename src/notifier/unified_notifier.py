@@ -1065,7 +1065,13 @@ class UnifiedNotifier:
 
             version = str(getattr(self.config, "app_version", "") or "")
             # 优先画全量卡（系统/网络/磁盘/UPS 都在），失败退回精简卡
-            theme = str(getattr(self.config, "card_theme", "light") or "light")
+            # 配图风格跟主页顶部那个浅色/深色切换保持一致（值存在 ui_preferences.json）
+            try:
+                from web.ui_preferences import current_theme
+
+                theme = current_theme()
+            except Exception:
+                theme = "light"
             png = card_renderer.render_patrol_card_full(
                 payload, collected_at=timestamp or "", version=version, theme=theme
             )

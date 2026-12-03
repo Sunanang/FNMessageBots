@@ -104,6 +104,55 @@ class _Resp:
     def json(self):
         return self._payload
 
+class ThemeFollowsUiTests(unittest.TestCase):
+    """配图风格必须跟主页顶部的浅色/深色切换一致（值存在 ui_preferences.json）。"""
+
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / "ui_preferences.json"
+        self.addCleanup(self.tmp.cleanup)
+
+    def test_reads_dark_from_preferences(self):
+        from web import ui_preferences
+
+        self.path.write_text('{"theme": "dark"}', encoding="utf-8")
+        self.assertEqual(ui_preferences.current_theme(self.path), "dark")
+
+    def test_defaults_to_light_when_missing(self):
+        from web import ui_preferences
+
+        self.assertFalse(self.path.exists())
+        self.assertEqual(ui_preferences.current_theme(self.path), "light")
+
+    def test_unknown_value_falls_back_to_light(self):
+        from web import ui_preferences
+
+        self.path.write_text('{"theme": "neon"}', encoding="utf-8")
+        self.assertEqual(ui_preferences.current_theme(self.path), "light")
+
+    def test_broken_json_falls_back_to_light(self):
+        from web import ui_preferences
+
+        self.path.write_text("not json", encoding="utf-8")
+        self.assertEqual(ui_preferences.current_theme(self.path), "light")
+
+    def test_card_render_uses_theme_from_preferences(self):
+        """端到端：偏好写 dark → 渲染出来的就是不等于浅色的那张。"""
+        from web import ui_preferences
+
+        payload = dict(hostname="NAS", cpu_percent=23.0, mem_percent=61.0)
+        light = card_renderer.render_patrol_card_full(payload, theme="light")
+        self.path.write_text('{"theme": "dark"}', encoding="utf-8")
+        dark = card_renderer.render_patrol_card_full(
+            payload, theme=ui_preferences.current_theme(self.path))
+        self.assertIsNotNone(light)
+        self.assertIsNotNone(dark)
+        self.assertNotEqual(light, dark)
+
+
 class WechatImageTests(unittest.TestCase):
     def setUp(self):
         self.n = MultiPlatformNotifier(
