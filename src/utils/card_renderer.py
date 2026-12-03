@@ -233,6 +233,42 @@ def _text_height(draw, size: int, sample: str = "Ag0") -> int:
     return box[3] - box[1]
 
 
+_ICON_CACHE: Dict[int, Any] = {}
+
+
+def app_icon(size: int):
+    """加载应用图标（日志推送的图标），返回 (图像, 圆角遮罩)；找不到返回 None。
+
+    图标本身是「白底圆角 + 深蓝线条 + 铃铛」，所以直接贴上去即可，
+    深浅主题下都像一枚真实的应用图标。
+    """
+    if size in _ICON_CACHE:
+        return _ICON_CACHE[size]
+    path = None
+    here = Path(__file__).resolve()
+    for base in (here.parents[1], here.parents[2], Path.cwd()):
+        for rel in ("assets/icons/app-icon.png", "assets/icons/icon-256.png"):
+            candidate = base / rel
+            if candidate.is_file():
+                path = candidate
+                break
+        if path:
+            break
+    if path is None:
+        _ICON_CACHE[size] = None
+        return None
+    try:
+        icon = Image.open(path).convert("RGBA").resize((size, size), Image.LANCZOS)
+        mask = Image.new("L", (size, size), 0)
+        ImageDraw.Draw(mask).rounded_rectangle((0, 0, size - 1, size - 1),
+                                               radius=max(6, size // 4), fill=255)
+    except Exception:
+        _ICON_CACHE[size] = None
+        return None
+    _ICON_CACHE[size] = (icon, mask)
+    return _ICON_CACHE[size]
+
+
 def _as_float(value, default: float = 0.0) -> float:
     """把可能是数字/字符串/None 的值转成 float；拿不到就返回默认值，绝不抛。"""
     try:
@@ -559,8 +595,12 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
         badge_text = "正常" if worst < 75 else ("注意" if worst < 90 else "告急")
         b_bg, b_fg = _level(pal, worst)
 
-        d.rounded_rectangle((PAD, 40, PAD + 72, 112), radius=18, fill=pal["avatar"])
-        d.text((PAD + 36, 76), "牛", font=_font(36), fill=pal["avatar_fg"], anchor="mm")
+        icon = app_icon(76)
+        if icon is not None:
+            img.paste(icon[0], (PAD, 40), icon[1])
+        else:
+            d.rounded_rectangle((PAD, 40, PAD + 72, 112), radius=18, fill=pal["avatar"])
+            d.text((PAD + 36, 76), "牛", font=_font(36), fill=pal["avatar_fg"], anchor="mm")
         d.text((PAD + 92, 38), "日志推送 · 健康巡检", font=_font(23), fill=pal["ink3"])
         d.text((PAD + 92, 66), hostname, font=_font(44), fill=pal["ink"])
         bf = _font(26)

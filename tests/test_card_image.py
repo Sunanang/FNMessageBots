@@ -131,6 +131,24 @@ class _Resp:
     def json(self):
         return self._payload
 
+class AppIconTests(unittest.TestCase):
+    """头部图标用应用自己的 icon（日志推送），找不到就退回「牛」字块。"""
+
+    def test_icon_asset_is_shipped(self):
+        icon = card_renderer.app_icon(76)
+        self.assertIsNotNone(icon, "找不到 assets/icons/app-icon.png")
+        image, mask = icon
+        self.assertEqual(image.size, (76, 76))
+        self.assertEqual(mask.size, (76, 76))
+
+    def test_render_falls_back_when_icon_missing(self):
+        from unittest.mock import patch
+
+        with patch.object(card_renderer, "app_icon", return_value=None):
+            png = card_renderer.render_patrol_card_full({"hostname": "NAS", "cpu_percent": 10.0})
+        self.assertIsNotNone(png, "没有图标时也必须能出图（退回文字块）")
+
+
 class RealPayloadTests(unittest.TestCase):
     """用 NAS 上真实采集到的 payload（已脱敏）当夹具——真实字段名和假数据不一样，
     这一步能抓到「按想象的 schema 写代码」的错误。"""
