@@ -70,7 +70,8 @@ class CardRendererTests(unittest.TestCase):
         base_payload = {"hostname": "NAS", "cpu_percent": 23.0, "fnos_version": "1.2.1202"}
         heights = {}
         for label, extra in (
-            ("未检查", {"has_update": "不检查"}),
+            ("未开启", {"has_update": "不检查"}),
+            ("未检查", {"has_update": None}),
             ("已是最新", {"has_update": False}),
             ("有新版", {"has_update": True, "update_latest": "1.2.1300"}),
         ):
