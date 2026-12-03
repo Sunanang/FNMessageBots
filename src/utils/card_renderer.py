@@ -283,6 +283,8 @@ def render_crash_card(data: Dict[str, Any]) -> Optional[bytes]:
         rows: List[Tuple[str, str, str]] = []
         if data.get("image"):
             rows.append(("镜像", str(data["image"])[:44], ""))
+        if data.get("action"):
+            rows.append(("原因", str(data["action"]), ""))
         if data.get("uptime"):
             rows.append(("已运行", str(data["uptime"]), ""))
         if data.get("restart"):
@@ -388,8 +390,10 @@ def render_event_card(event_type: str, event_data: Dict[str, Any], *, version: s
     et = str(event_type or "")
     data = dict(event_data or {})
     data.setdefault("version", version)
-    if et in ("APP_CRASH", "DOCKER_CONTAINER_DIE", "DOCKER_CONTAINER_DIED",
-              "DOCKER_CONTAINER_STOP", "APP_START_FAILED_LOCAL_APP_RUN_EXCEPTION"):
+    # 只有「真异常」才配崩溃卡：正常 stop 不该报成崩溃
+    if et in ("DOCKER_CONTAINER_DIE", "DOCKER_CONTAINER_OOM", "DOCKER_CONTAINER_KILL") or et in (
+        "APP_CRASH", "APP_START_FAILED_LOCAL_APP_RUN_EXCEPTION"
+    ):
         inner = data.get("data") if isinstance(data.get("data"), dict) else {}
         name = (data.get("container_name") or data.get("name") or inner.get("DISPLAY_NAME")
                 or inner.get("APP_NAME") or "未知容器")
@@ -397,8 +401,14 @@ def render_event_card(event_type: str, event_data: Dict[str, Any], *, version: s
         log_lines = data.get("log_lines") or data.get("recent_logs") or []
         if isinstance(log_lines, str):
             log_lines = [log_lines]
+        action_alias = {
+            "DOCKER_CONTAINER_OOM": "内存不足，被系统 OOM 杀掉",
+            "DOCKER_CONTAINER_KILL": "被 kill 信号终止",
+            "DOCKER_CONTAINER_DIE": "进程退出",
+        }.get(et, "")
         return render_crash_card({
             "name": name, "exit_code": exit_code,
+            "action": action_alias,
             "image": data.get("container_image") or data.get("image"),
             "restart": data.get("restart_count"),
             "log_lines": log_lines,

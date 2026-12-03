@@ -89,8 +89,16 @@ class OtherCardTests(unittest.TestCase):
             "MEDIA_LIBRARY_SUMMARY", {"title": "某电影"}))
 
     def test_dispatch_ignores_unknown_and_patrol(self):
-        for et in ("LoginSucc", "APP_STARTED", "TEST_PUSH"):
+        for et in ("LoginSucc", "APP_STARTED", "TEST_PUSH", "NAS_PATROL_REPORT"):
             self.assertIsNone(card_renderer.render_event_card(et, {}))
+
+    def test_docker_oom_and_kill_get_cards_but_normal_stop_does_not(self):
+        """OOM / KILL 是真异常要出图；正常 stop 不该报成崩溃。"""
+        for et in ("DOCKER_CONTAINER_OOM", "DOCKER_CONTAINER_KILL", "DOCKER_CONTAINER_DIE"):
+            self.assertIsNotNone(card_renderer.render_event_card(
+                et, {"container_name": "immich-server", "docker_action": "die"}), et)
+        self.assertIsNone(card_renderer.render_event_card(
+            "DOCKER_CONTAINER_STOP", {"container_name": "immich-server"}))
 
     def test_all_cards_degrade_without_pillow(self):
         with patch.object(card_renderer, "_PIL_AVAILABLE", False):
