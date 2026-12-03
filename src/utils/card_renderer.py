@@ -627,7 +627,8 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
             for idx, (label, value) in enumerate(pairs):
                 r, c = divmod(idx, 2)
                 accent = pal["ink"]
-                if label == "系统更新" and p.get("has_update") is True:
+                # 系统更新：有新版、以及检查失败，都用警告色；「已是最新」保持中性
+                if label == "系统更新" and (p.get("has_update") is True or value == "检查失败"):
                     accent = pal["warn_fg"]
                 _panel(d, pal, PAD + c * (cell_w + GAP), y + r * (PANEL_H + ROW_GAP),
                        cell_w, PANEL_H, label, value, accent)
