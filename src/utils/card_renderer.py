@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import io
 import os
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -265,14 +266,18 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
                           "TB" if free >= 1024 else "GB", None))
         cells = cells[:4]
 
-        # 头部副标题：系统版本 + 运行时长（放这里，正文就不再重复占行）
-        subtitle_parts = [str(p["fnos_version"]) for _ in [0] if have("fnos_version")]
-        if have("uptime_text"):
-            subtitle_parts.append(f"运行 {p['uptime_text']}")
-        subtitle = " · ".join(subtitle_parts)
-
-        # 系统与网络（去掉主机型号这类低价值项）
+        # 系统与网络：版本与运行时长必须是正式一格，不能塞进小字副标题（用户会看不到）
         pairs: List[Tuple[str, str]] = []
+        if have("fnos_version"):
+            pairs.append(("飞牛系统", str(p["fnos_version"])))
+        if have("uptime_text"):
+            raw_up = str(p["uptime_text"])
+            match_up = re.match(r"^(\d+)天(\d+)时(\d+)分", raw_up)
+            if match_up:
+                days, hours, mins = (int(x) for x in match_up.groups())
+                friendly = f"{days} 天 {hours} 小时" if days else f"{hours} 小时 {mins} 分"
+                raw_up = friendly
+            pairs.append(("运行时长", raw_up))
         if have("lan_ip"):
             pairs.append(("局域网 IP", str(p["lan_ip"])))
         if have("wan_ip"):
@@ -348,7 +353,7 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
             body += 44 + chip_rows * 84 + (chip_rows - 1) * 14 + 32
         if ups_left:
             body += 44 + 90 + 32
-        header_h = 176 if not subtitle else 196
+        header_h = 176
         h = header_h + body + 88
         img = Image.new("RGB", (CARD_W, h), "#ffffff")
         d = ImageDraw.Draw(img)
@@ -362,8 +367,6 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
         d.text((PAD + 36, 76), "牛", font=_font(36), fill="#ffffff", anchor="mm")
         d.text((PAD + 92, 38), "飞牛NAS · 健康巡检", font=_font(23), fill=INK3)
         d.text((PAD + 92, 66), hostname, font=_font(44), fill=INK)
-        if subtitle:
-            d.text((PAD + 92, 122), subtitle, font=_font(24), fill=INK3)
         bf = _font(26)
         bw = _text_w(d, badge_text, bf)
         bx1 = CARD_W - PAD
