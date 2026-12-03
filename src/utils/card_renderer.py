@@ -96,19 +96,43 @@ def _level_color(pct: float) -> Tuple[str, str]:
     return OK_BG, OK_FG
 
 
+CELL_PAD = 24          # 指标块内上下左右留白（与面板保持一致）
+CELL_LABEL_SIZE = 24
+CELL_VALUE_SIZE = 66
+CELL_BAR_H = 12
+GAP_LABEL_VALUE = 8    # 标签 → 数字
+GAP_VALUE_BAR = 20     # 数字 → 进度条
+
+
+def _text_height(draw, size: int, sample: str = "Ag0") -> int:
+    box = draw.textbbox((0, 0), sample, font=_font(size))
+    return box[3] - box[1]
+
+
+def cell_height(draw) -> int:
+    """按真实字高算指标块高度：上留白 + 标签 + 间隔 + 数字 + 间隔 + 条 + 下留白。"""
+    return (CELL_PAD * 2 + _text_height(draw, CELL_LABEL_SIZE)
+            + GAP_LABEL_VALUE + _text_height(draw, CELL_VALUE_SIZE)
+            + GAP_VALUE_BAR + CELL_BAR_H)
+
+
 def _cell(draw, x: int, y: int, w: int, h: int, label: str, value: str, unit: str,
           pct: Optional[float]) -> None:
     draw.rounded_rectangle((x, y, x + w, y + h), radius=20, fill=CELL)
-    draw.text((x + 26, y + 20), label, font=_font(26), fill=INK3)
-    vf = _font(72)
+    label_h = _text_height(draw, CELL_LABEL_SIZE)
+    value_h = _text_height(draw, CELL_VALUE_SIZE)
+    draw.text((x + CELL_PAD, y + CELL_PAD), label, font=_font(CELL_LABEL_SIZE), fill=INK3)
+    vf = _font(CELL_VALUE_SIZE)
     value = str(value)
-    draw.text((x + 26, y + 58), value, font=vf, fill=INK)
+    value_y = y + CELL_PAD + label_h + GAP_LABEL_VALUE
+    draw.text((x + CELL_PAD, value_y), value, font=vf, fill=INK)
     if unit:
-        vx = x + 26 + _text_w(draw, value, vf) + 6
-        draw.text((vx, y + 58 + 34), unit, font=_font(28), fill=INK3)
+        vx = x + CELL_PAD + _text_w(draw, value, vf) + 8
+        draw.text((vx, value_y + value_h - _text_height(draw, 28) - 6),
+                  unit, font=_font(28), fill=INK3)
     if pct is None:      # 拿不到总量/百分比时宁可不画条，也不编数据
         return
-    bar_y = y + h - 32
+    bar_y = y + h - CELL_PAD - CELL_BAR_H
     draw.rounded_rectangle((x + 26, bar_y, x + w - 26, bar_y + 12), radius=6, fill=LINE)
     pct = max(0.0, min(100.0, float(pct)))
     inner = int((w - 52) * pct / 100)
@@ -204,8 +228,13 @@ def render_patrol_card(data: Dict[str, Any]) -> Optional[bytes]:
 # - 分区标题 = 小号灰标签 + 一条向右延伸的发丝线（不用色块、不用图标）
 # - 每个分区只有一个视觉重量：数字块 > 面板 > 芯片 > 横条
 
-PAD = 46
-GAP = 24
+PAD = 46          # 卡片左右外边距
+GAP = 24          # 两列之间
+ROW_GAP = 16      # 同一分区内的行间距
+SEC_GAP = 40      # 分区之间的间距
+PANEL_PAD = 24    # 面板内左右留白
+PANEL_H = 104     # 面板高：上下各 16 + 标签行 30 + 间隔 6 + 数值行 36
+CHIP_H = 94       # 磁盘芯片高：上 14 + 名称 36 + 数值 28 + 下 16
 
 _UPS_STATUS_CN = {
     "OL": "市电供电", "OB": "电池供电", "OB LB": "电池供电（低电量）",
@@ -214,11 +243,11 @@ _UPS_STATUS_CN = {
 
 
 def _panel(draw, x, y, w, h, label: str, value: str, accent: str = INK) -> None:
-    """系统/网络格子：标签在上、值在下，同一块浅灰底面。"""
+    """系统/网络格子：上留白 16 → 标签 → 间隔 6 → 数值 → 下留白 16。"""
     draw.rounded_rectangle((x, y, x + w, y + h), radius=16, fill=CELL)
-    draw.text((x + 20, y + 14), label, font=_font(22), fill=INK3)
+    draw.text((x + PANEL_PAD, y + 16), label, font=_font(22), fill=INK3)
     text = value if len(value) <= 17 else value[:16] + "…"
-    draw.text((x + 20, y + 48), text, font=_font(28), fill=accent)
+    draw.text((x + PANEL_PAD, y + 52), text, font=_font(28), fill=accent)
 
 
 def _section(draw, y: int, title: str, extra: str = "") -> int:
@@ -238,8 +267,8 @@ def _section(draw, y: int, title: str, extra: str = "") -> int:
 def _chip(draw, x: int, y: int, w: int, h: int, name: str, meta: str, hot: bool) -> None:
     """磁盘芯片：名字 + 容量/温度。偏热只染文字，不加描边（描边太吵）。"""
     draw.rounded_rectangle((x, y, x + w, y + h), radius=12, fill=CELL)
-    draw.text((x + 20, y + 14), name, font=_font(26), fill=INK)
-    draw.text((x + 20, y + 48), meta, font=_font(22), fill=WARN_FG if hot else INK3)
+    draw.text((x + PANEL_PAD, y + 16), name, font=_font(26), fill=INK)
+    draw.text((x + PANEL_PAD, y + 16 + 34), meta, font=_font(22), fill=WARN_FG if hot else INK3)
 
 
 def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", version: str = "") -> Optional[bytes]:
@@ -344,15 +373,18 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
 
         # 画布高度
         cell_rows = (len(cells) + 1) // 2 if cells else 0
+        probe = ImageDraw.Draw(Image.new("RGB", (10, 10)))
+        cell_h = cell_height(probe)
+        chip_h = PANEL_PAD * 2 + _text_height(probe, 26) + 6 + _text_height(probe, 22)
         body = 0
         if cell_rows:
-            body += cell_rows * 186 + (cell_rows - 1) * GAP + 32
+            body += cell_rows * cell_h + (cell_rows - 1) * GAP + 32
         if pairs:
-            body += 44 + pair_rows * 96 + (pair_rows - 1) * 14 + 32
+            body += 44 + pair_rows * PANEL_H + (pair_rows - 1) * ROW_GAP + SEC_GAP
         if chips:
-            body += 44 + chip_rows * 84 + (chip_rows - 1) * 14 + 32
+            body += 44 + chip_rows * chip_h + (chip_rows - 1) * ROW_GAP + SEC_GAP
         if ups_left:
-            body += 44 + 90 + 32
+            body += 44 + 88 + SEC_GAP
         header_h = 176
         h = header_h + body + 88
         img = Image.new("RGB", (CARD_W, h), "#ffffff")
@@ -379,30 +411,30 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
             cell_w = (CARD_W - PAD * 2 - GAP) // 2
             for idx, (label, value, unit, pct) in enumerate(cells):
                 r, c = divmod(idx, 2)
-                _cell(d, PAD + c * (cell_w + GAP), y + r * (186 + GAP), cell_w, 186,
+                _cell(d, PAD + c * (cell_w + GAP), y + r * (cell_h + GAP), cell_w, cell_h,
                       label, value, unit, pct)
-            y += cell_rows * 186 + (cell_rows - 1) * GAP + 32
+            y += cell_rows * cell_h + (cell_rows - 1) * GAP + 32
 
         if pairs:
             y = _section(d, y, "系统与网络")
-            cell_w = (CARD_W - PAD * 2 - 14) // 2
+            cell_w = (CARD_W - PAD * 2 - GAP) // 2
             full_w = CARD_W - PAD * 2
             odd = len(pairs) % 2 == 1
             for idx, (label, value) in enumerate(pairs):
                 r, c = divmod(idx, 2)
                 accent = WARN_FG if (label == "系统更新" and p.get("has_update") is True) else INK
                 is_last_solo = odd and idx == len(pairs) - 1
-                _panel(d, PAD + c * (cell_w + 14), y + r * 96,
-                       full_w if is_last_solo else cell_w, 84, label, value, accent)
-            y += pair_rows * 96 + (pair_rows - 1) * 14 + 32
+                _panel(d, PAD + c * (cell_w + GAP), y + r * (PANEL_H + ROW_GAP),
+                       full_w if is_last_solo else cell_w, PANEL_H, label, value, accent)
+            y += pair_rows * PANEL_H + (pair_rows - 1) * ROW_GAP + SEC_GAP
 
         if chips:
             y = _section(d, y, "磁盘", f"共 {len(disks)} 块" if disks else "")
-            chip_w = (CARD_W - PAD * 2 - 14) // 2
+            chip_w = (CARD_W - PAD * 2 - GAP) // 2
             for idx, (name, meta, hot) in enumerate(chips):
                 r, c = divmod(idx, 2)
-                _chip(d, PAD + c * (chip_w + 14), y + r * 84, chip_w, 76, name, meta, hot)
-            y += chip_rows * 84 + (chip_rows - 1) * 14 + 32
+                _chip(d, PAD + c * (chip_w + GAP), y + r * (chip_h + ROW_GAP), chip_w, chip_h, name, meta, hot)
+            y += chip_rows * chip_h + (chip_rows - 1) * ROW_GAP + SEC_GAP
 
         if ups_left:
             y = _section(d, y, "UPS")
