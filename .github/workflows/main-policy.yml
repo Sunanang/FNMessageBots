@@ -24,3 +24,5 @@ jobs:
             exit 1
           fi
           echo 'Verified dev -> main pull request.'
+
+# probe 2026-12-03: 触发一次 pull_request_target，确认策略 workflow 能否启动
