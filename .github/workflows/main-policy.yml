@@ -1,18 +1,16 @@
 name: Main branch policy
 
-# 始终使用 main 上的可信配置；不检出、安装或运行 PR 中的代码。
 on:
   pull_request_target:
     branches: [main]
-    types: [opened, reopened, synchronize, edited, ready_for_review]
 
-permissions: {}
+permissions:
+  contents: read
 
 jobs:
   source:
     name: Main must come from dev
-    runs-on: ubuntu-24.04
-    timeout-minutes: 2
+    runs-on: ubuntu-latest
     steps:
       - name: Require same-repository dev branch
         env:
@@ -24,5 +22,3 @@ jobs:
             exit 1
           fi
           echo 'Verified dev -> main pull request.'
-
-# probe 2026-12-03: 触发一次 pull_request_target，确认策略 workflow 能否启动
