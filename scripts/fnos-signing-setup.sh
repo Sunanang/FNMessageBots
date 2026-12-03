@@ -23,14 +23,14 @@ cmd_keygen() {
     require_openssl
     mkdir -p "$DIR"; chmod 700 "$DIR"
     if [ -f "$KEY" ]; then
-        echo "已存在 $KEY，不覆盖（私钥终身不必更换）"
+        echo "已存在 ${KEY}，不覆盖（私钥终身不必更换）"
     else
         # -subj 不要带 */ 前缀，OpenSSL 3 会拒绝（SOP 第 3.1 节）
         openssl req -new -newkey rsa:2048 -nodes \
             -keyout "$KEY" -out "$CSR" \
             -subj "/CN=fnOS Development/O=fnOS/OU=P1" 2>/dev/null
         chmod 600 "$KEY"
-        echo "已生成私钥：$KEY（权限 600）"
+        echo "已生成私钥：${KEY}（权限 600）"
     fi
     [ -f "$CSR" ] || openssl req -new -key "$KEY" -out "$CSR" -subj "/CN=fnOS Development/O=fnOS/OU=P1"
     echo "自检："
@@ -45,7 +45,7 @@ cmd_keygen() {
 cmd_import() {
     local crt="${1:-}"
     [ -n "$crt" ] && [ -f "$crt" ] || { echo "用法: $0 import <developer.crt>" >&2; exit 1; }
-    [ -f "$KEY" ] || { echo "错误: 找不到私钥 $KEY，先跑 keygen" >&2; exit 1; }
+    [ -f "${KEY}" ] || { echo "错误: 找不到私钥 ${KEY}，先跑 keygen" >&2; exit 1; }
     cp -f "$crt" "$CRT"; chmod 644 "$CRT"
     openssl x509 -in "$CRT" -noout -subject -dates | sed 's/^/  /'
 
