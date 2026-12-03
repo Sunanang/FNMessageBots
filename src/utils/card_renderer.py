@@ -371,7 +371,8 @@ def _disk_card(draw, pal, x, y, w, h, item: Dict[str, Any]) -> None:
     if inner > 12:
         draw.rounded_rectangle((bar_x0, bar_y, bar_x0 + inner, bar_y + CELL_BAR_H), radius=6,
                             fill=_bar_color(pal, used_pct))
-    text = f"{used_pct:.0f}% · 余 {_fmt_capacity(vol.get('free_gb'))} / 共 {_fmt_capacity(vol.get('total_gb'))}"
+    text = (f"已用 {used_pct:.0f}% · 余 {_fmt_capacity(vol.get('free_gb'))}"
+            f" / 共 {_fmt_capacity(vol.get('total_gb'))}")
     draw.text((x + PANEL_PAD, y + h - 38), text, font=_font(21), fill=pal["ink3"])
 
 
@@ -401,8 +402,8 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
             free_gb = sum(float(v.get("free_gb") or 0) for v in volumes)
             if total_gb > 0:
                 used_pct = max(0.0, min(100.0, (1 - free_gb / total_gb) * 100))
-                text = _fmt_capacity(free_gb)
-                cells.append(("磁盘余量", text.split()[0], text.split()[1], used_pct))
+                # 四块统一成"使用率"维度：数值、进度条、颜色阈值三者同义
+                cells.append(("空间已用", f"{used_pct:.0f}", "%", used_pct))
         elif have("disk_free_gb"):
             free = float(p["disk_free_gb"])
             cells.append(("磁盘余量", f"{free / 1024:.1f}" if free >= 1024 else f"{free:.0f}",
@@ -608,6 +609,7 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
                 right = ups_right if len(ups_right) <= 26 else ups_right[:25] + "…"
                 d.text((CARD_W - PAD - PANEL_PAD, y + 18), right,
                        font=_font(23), fill=pal["ink3"], anchor="ra")
+            # 电量条按电池惯例画「剩余」，文案里已写明是「电量」；与空间类"已用"区分
             if battery_pct is not None:
                 bar_y = y + 60
                 d.rounded_rectangle((PAD + PANEL_PAD, bar_y, CARD_W - PAD - PANEL_PAD, bar_y + 10),
