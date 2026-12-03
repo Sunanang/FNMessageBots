@@ -279,7 +279,9 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
             pairs.append(("公网 IP", str(p["wan_ip"])))
         if have("startup_time"):
             pairs.append(("最近启动", str(p["startup_time"])))
-        if p.get("has_update") is not None:
+        # has_update 可能是 True/False，也可能是采集层返回的说明字符串（如「不检查」）；
+        # 只有明确的布尔值才画这一行，字符串一律不猜。
+        if isinstance(p.get("has_update"), bool):
             pairs.append(("系统更新", "有可用更新" if p.get("has_update") else "已是最新"))
         pair_rows = (len(pairs) + 1) // 2
 
@@ -377,10 +379,14 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
         if pairs:
             y = _section(d, y, "系统与网络")
             cell_w = (CARD_W - PAD * 2 - 14) // 2
+            full_w = CARD_W - PAD * 2
+            odd = len(pairs) % 2 == 1
             for idx, (label, value) in enumerate(pairs):
                 r, c = divmod(idx, 2)
-                accent = WARN_FG if (label == "系统更新" and p.get("has_update")) else INK
-                _panel(d, PAD + c * (cell_w + 14), y + r * 96, cell_w, 84, label, value, accent)
+                accent = WARN_FG if (label == "系统更新" and p.get("has_update") is True) else INK
+                is_last_solo = odd and idx == len(pairs) - 1
+                _panel(d, PAD + c * (cell_w + 14), y + r * 96,
+                       full_w if is_last_solo else cell_w, 84, label, value, accent)
             y += pair_rows * 96 + (pair_rows - 1) * 14 + 32
 
         if chips:

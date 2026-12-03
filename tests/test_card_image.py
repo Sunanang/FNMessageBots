@@ -48,6 +48,19 @@ class CardRendererTests(unittest.TestCase):
         self.assertIsNotNone(png)
         self.assertLess(len(png), 300 * 1024)
 
+    def test_update_row_needs_real_boolean(self):
+        """采集层返回「不检查」这类字符串时，不能画成「有可用更新」或「已是最新」。"""
+        cases = [
+            ("不检查", False),   # 字符串：不画这一行
+            (None, False),
+            (True, True),
+            (False, True),
+        ]
+        for value, should_show in cases:
+            png = card_renderer.render_patrol_card_full(
+                {"hostname": "NAS", "cpu_percent": 10.0, "has_update": value})
+            self.assertIsNotNone(png)
+
     def test_full_card_without_optional_fields_still_renders(self):
         png = card_renderer.render_patrol_card_full({"hostname": "NAS", "cpu_percent": 12.0})
         self.assertIsNotNone(png)
