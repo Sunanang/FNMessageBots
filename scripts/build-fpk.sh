@@ -41,13 +41,13 @@ rsync -a --exclude '__pycache__/' --exclude '*.py[cod]' --exclude '.DS_Store' \
     --exclude 'cmd/fnmessagebots/src/' "${FPK_DIR}/" "${PAYLOAD}/"
 CODE_DIR="${PAYLOAD}/cmd/fnmessagebots"
 mkdir -p "${CODE_DIR}/src"
-rsync -a --delete --exclude '__pycache__/' --exclude '*.py[cod]' --exclude '.DS_Store' --exclude 'data/' \
+rsync -a --exclude '__pycache__/' --exclude '*.py[cod]' --exclude '.DS_Store' --exclude 'data/' \
     "${ROOT}/src/" "${CODE_DIR}/src/"
 cp "${ROOT}/requirements.txt" "${CODE_DIR}/requirements.txt"
-rsync -a --delete --exclude '.DS_Store' "${ROOT}/assets/" "${CODE_DIR}/assets/"
+rsync -a --exclude '.DS_Store' "${ROOT}/assets/" "${CODE_DIR}/assets/"
 # 离线依赖轮子（vendor/wheels）：安装时先用它们，装不动才联网
 if [ -d "${ROOT}/vendor/wheels" ]; then
-    rsync -a --delete --exclude '.DS_Store' "${ROOT}/vendor/wheels/" "${CODE_DIR}/wheels/"
+    rsync -a --exclude '.DS_Store' "${ROOT}/vendor/wheels/" "${CODE_DIR}/wheels/"
 else
     echo "警告: 缺少 vendor/wheels，安装包会退回联网安装依赖（可运行 scripts/update-fpk-wheels.sh 生成）" >&2
 fi
