@@ -1,0 +1,74 @@
+name: FPK 签名校验（不发布）
+
+# 只做一件事：用开发者证书打一次包，验证签名链路是否可用。
+# 不推送镜像、不建 Release、不动官网——发版仍然走 publish.yml（只在 main 上跑）。
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 要打包的分支或提交
+        required: false
+        default: dev
+
+jobs:
+  sign-verify:
+    name: Build, sign and verify FPK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      FNOS_DEV_KEY: ${{ secrets.FNOS_DEV_KEY }}
+      FNOS_DEV_CRT: ${{ secrets.FNOS_DEV_CRT }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || 'dev' }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install pinned official fnpack
+        run: |
+          set -euo pipefail
+          FNPACK="$RUNNER_TEMP/fnpack"
+          curl --fail --location --retry 3 --connect-timeout 15 --max-time 120 \
+            https://static2.fnnas.com/fnpack/fnpack-1.3.3-linux-amd64 --output "$FNPACK"
+          printf '%s  %s\n' '1464d6aa9b995ebecb263c5ec60f0f4a7cbf45e0ce887836755fd65abd647d1e' "$FNPACK" | sha256sum --check -
+          chmod +x "$FNPACK"
+          "$FNPACK" --help | grep -q 'cert'
+          printf 'FNPACK=%s\n' "$FNPACK" >> "$GITHUB_ENV"
+
+      - name: Require certificate secrets
+        run: |
+          if [ -z "${FNOS_DEV_KEY}" ] || [ -z "${FNOS_DEV_CRT}" ]; then
+            echo "::error::缺少 FNOS_DEV_KEY / FNOS_DEV_CRT，无法验证签名"
+            exit 1
+          fi
+
+      - name: Import developer certificate
+        run: |
+          set -euo pipefail
+          install -m 600 /dev/null "$RUNNER_TEMP/developer.key"
+          install -m 600 /dev/null "$RUNNER_TEMP/developer.crt"
+          printf '%s\n' "$FNOS_DEV_KEY" > "$RUNNER_TEMP/developer.key"
+          printf '%s\n' "$FNOS_DEV_CRT" > "$RUNNER_TEMP/developer.crt"
+          "$FNPACK" cert import -key "$RUNNER_TEMP/developer.key" -crt "$RUNNER_TEMP/developer.crt"
+          "$FNPACK" cert status
+
+      - name: Build both variants
+        run: bash scripts/build-fpk.sh all
+
+      - name: Verify payload matches this checkout
+        run: python scripts/verify-fpk.py dist/*.fpk
+
+      - name: Verify signature (must be signed)
+        run: python3 scripts/verify-fpk-signature.py --require-signed dist/*.fpk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fnmessagebot-fpk-signed
+          path: |
+            dist/*.fpk
+            dist/*.fpk.sha256
+          if-no-files-found: error

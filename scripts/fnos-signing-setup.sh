@@ -49,6 +49,16 @@ cmd_import() {
     cp -f "$crt" "$CRT"; chmod 644 "$CRT"
     openssl x509 -in "$CRT" -noout -subject -dates | sed 's/^/  /'
 
+    # 证书必须与本地私钥配对，否则签出来的包平台不认（SOP 第 3 节）
+    local cert_pub key_pub
+    cert_pub="$(openssl x509 -in "$CRT" -noout -pubkey | openssl sha256)"
+    key_pub="$(openssl rsa -in "$KEY" -pubout 2>/dev/null | openssl sha256)"
+    if [ "$cert_pub" != "$key_pub" ]; then
+        echo "错误: 证书与私钥不配对，公钥指纹不一致；请确认上传的 CSR 是用这把私钥生成的" >&2
+        exit 1
+    fi
+    echo "  ✓ 证书与私钥配对"
+
     if command -v fnpack >/dev/null && fnpack --help 2>&1 | grep -q cert; then
         fnpack cert import -key "$KEY" -crt "$CRT"
         fnpack cert status
