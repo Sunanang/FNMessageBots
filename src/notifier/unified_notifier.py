@@ -1053,6 +1053,40 @@ class UnifiedNotifier:
             }
         )
     
+    def send_patrol_card_image(self, payload: Dict[str, Any], timestamp: str = "") -> bool:
+        """把巡检结果画成图片补发一条（仅企业微信；失败静默，不影响文字推送）。"""
+        if not getattr(self.config, "card_image_enabled", False):
+            return False
+        mp = self.multi_platform_notifier
+        if mp is None or not getattr(mp, "wechat_webhook_url", ""):
+            return False
+        try:
+            from utils.card_renderer import render_patrol_card
+
+            data = {
+                "hostname": payload.get("hostname"),
+                "cpu": payload.get("cpu_percent"),
+                "mem": payload.get("mem_percent"),
+                "temp": payload.get("cpu_temp_c"),
+                "disk_free_gb": payload.get("disk_free_gb"),
+                "note": payload.get("uptime_text") or "",
+                "collected_at": timestamp or "",
+                "version": payload.get("app_version") or "",
+            }
+            png = render_patrol_card(data)
+            if not png:
+                self.logger.debug("巡检卡片渲染不可用，跳过配图")
+                return False
+            ok, _ = mp._send_wechat_image(png)
+            if ok:
+                self.logger.info("巡检卡片已发送（%s 字节）", len(png))
+            else:
+                self.logger.warning("巡检卡片发送失败，已退回纯文字")
+            return bool(ok)
+        except Exception as e:
+            self.logger.warning("巡检卡片发送异常: %s", e)
+            return False
+
     def cleanup_cache(self):
         """清理缓存"""
         if self.multi_platform_notifier:

@@ -581,6 +581,7 @@ class MultiPlatformNotifier:
         self._nas_uid_name_cache = {}
         self._nas_uid_name_cache_loaded_at = 0.0
         self.dedup_window = dedup_window
+        self.http_timeout = timeout
         
         # 连接池
         self.connection_pool = ConnectionPool(
@@ -1016,6 +1017,76 @@ class MultiPlatformNotifier:
         results = [self.connection_pool.post(url, payload) for url in urls]
         any_ok = any(r.get("success") for r in results)
         return any_ok, self._channel_result("企业微信", results)
+
+    @staticmethod
+    def _safe_json(response) -> dict:
+        """把响应解析成 dict；拿不到就返回空 dict（不能让异常冒到调用方）。"""
+        try:
+            if not getattr(response, "content", None):
+                return {}
+            data = response.json()
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    def _send_wechat_image(self, png: bytes, *, caption: str = "") -> tuple:
+        """把 PNG 作为图片消息发到企业微信群机器人。
+
+        企微要求两步：先 upload_media 换 media_id（图片 3 天有效），再发 image 消息。
+        返回 (是否成功, 渠道结果 dict)；任何失败都返回 False，调用方据此退回纯文字。
+        """
+        import requests
+
+        urls = self._iter_urls(self.wechat_webhook_url)
+        if not urls:
+            return False, self._channel_result("企业微信图片", [{"success": False, "error": "未配置企业微信"}])
+        results = []
+        for url in urls:
+            try:
+                key = ""
+                parsed = urllib.parse.urlparse(url)
+                for part in urllib.parse.parse_qs(parsed.query).get("key", []):
+                    key = part
+                if not key:
+                    results.append({"success": False, "error": "webhook 里没有 key 参数"})
+                    continue
+                upload_url = (
+                    f"{parsed.scheme}://{parsed.netloc}/cgi-bin/webhook/upload_media"
+                    f"?key={urllib.parse.quote(key)}&type=image"
+                )
+                resp = requests.post(
+                    upload_url,
+                    files={"media": ("card.png", png, "image/png")},
+                    timeout=self.http_timeout,
+                )
+                data = self._safe_json(resp)
+                media_id = str(data.get("media_id") or "")
+                if not media_id:
+                    results.append({"success": False, "error": f"上传失败: {data.get('errmsg') or resp.status_code}"})
+                    continue
+                send = requests.post(
+                    url,
+                    json={"msgtype": "image", "image": {"media_id": media_id}},
+                    timeout=self.http_timeout,
+                )
+                body = self._safe_json(send)
+                ok = str(body.get("errcode", -1)) in ("0", "0.0")
+                results.append({"success": ok, "response": body if not ok else {"errcode": 0}})
+            except Exception as e:
+                results.append({"success": False, "error": str(e)[:200]})
+        ok_count = sum(1 for r in results if r.get("success"))
+        any_ok = ok_count > 0
+        errors = [str(r.get("error")) for r in results if r.get("error")]
+        detail = {
+            "channel": "企业微信图片",
+            "success": any_ok,
+            "response": None,
+            "error": None if any_ok else ("; ".join(errors)[:200] or None),
+            "success_count": ok_count,
+            "fail_count": len(results) - ok_count,
+            "results": results,
+        }
+        return any_ok, detail
 
     def _send_to_dingtalk(self, message: MultiPlatformMessage) -> tuple:
         """发送到钉钉。返回 (是否有任一成功, 渠道结果 dict)。"""

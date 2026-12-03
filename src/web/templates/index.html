@@ -1306,6 +1306,13 @@
             </div>
           </div>
         </div>
+        <div class="card-image-section" style="margin-top: 16px; padding-top: 16px; border-top: 1px solid #e5e7eb;">
+          <div class="field-label" style="display: flex; align-items: center; gap: 8px; margin-bottom: 8px;">
+            <input type="checkbox" id="input-card-image-enabled" />
+            <span>巡检推送配图</span>
+          </div>
+          <div class="field-helper">每天那条巡检除了文字，再发一张健康面板图（企业微信专属；其它渠道暂不支持图片，未配置企业微信时自动只发文字）。</div>
+        </div>
         <div class="startup-quiet-section" style="margin-top: 16px; padding-top: 16px; border-top: 1px solid #e5e7eb;">
           <div class="field-label" style="display: flex; align-items: center; gap: 8px; margin-bottom: 8px;">
             <input type="checkbox" id="input-startup-quiet-enabled" />
@@ -2650,6 +2657,7 @@
         dnd_enabled: document.getElementById("input-dnd-enabled").checked,
         dnd_start_time: document.getElementById("input-dnd-start").value || "22:00",
         dnd_end_time: document.getElementById("input-dnd-end").value || "07:00",
+        card_image_enabled: document.getElementById("input-card-image-enabled").checked,
         startup_quiet_enabled: document.getElementById("input-startup-quiet-enabled").checked,
         startup_quiet_seconds: (function () {
           const n = parseInt(document.getElementById("input-startup-quiet-seconds").value, 10);
@@ -3195,6 +3203,7 @@
           document.getElementById("input-dnd-end").disabled = !en;
         };
 
+        document.getElementById("input-card-image-enabled").checked = !!data.card_image_enabled;
         const quietEnabled = !!data.startup_quiet_enabled;
         document.getElementById("input-startup-quiet-enabled").checked = quietEnabled;
         document.getElementById("input-startup-quiet-seconds").value = data.startup_quiet_seconds || 180;

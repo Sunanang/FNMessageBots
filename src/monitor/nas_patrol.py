@@ -3019,6 +3019,14 @@ def _send_patrol_notification(
         if logger:
             logger.warning("NAS 巡检推送未成功（渠道失败或未配置等）")
         return False
+    # 文字推送成功后再补一张图（配置里开启且配了企业微信才发；失败不影响结果）
+    try:
+        send_card = getattr(app.notifier, "send_patrol_card_image", None)
+        if callable(send_card):
+            send_card(payload, ts)
+    except Exception as e:
+        if logger:
+            logger.warning("NAS 巡检配图发送失败: %s", e)
     return True
 
 

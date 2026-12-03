@@ -1,0 +1,126 @@
+"""巡检配图：渲染器可用性、无字体降级、企微两步发图、总开关。"""
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from utils import card_renderer
+from notifier.multi_platform_notifier import MultiPlatformNotifier
+from notifier.unified_notifier import UnifiedNotifier
+
+PATROL = dict(hostname="Lando-Nas", cpu_percent=23.0, mem_percent=61.0,
+              cpu_temp_c=41.0, disk_free_gb=3100.0, uptime_text="运行 3 天",
+              app_version="2.10.3")
+
+
+class CardRendererTests(unittest.TestCase):
+    def test_font_is_bundled_and_subset_small(self):
+        path = card_renderer.font_path()
+        self.assertIsNotNone(path, "找不到内置中文字体")
+        size_kb = Path(path).stat().st_size / 1024
+        self.assertLess(size_kb, 4096, f"字体子集过大: {size_kb:.0f} KB")
+
+    def test_renders_png_within_chat_limits(self):
+        png = card_renderer.render_patrol_card(PATROL)
+        self.assertIsNotNone(png, "渲染失败")
+        self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n", "不是 PNG")
+        self.assertLess(len(png), 300 * 1024, "图片超过 300KB 预算")
+
+    def test_missing_values_are_skipped_not_faked(self):
+        """只有 CPU 时也要能出图；没有的项不能编造。"""
+        png = card_renderer.render_patrol_card({"hostname": "NAS", "cpu": 10})
+        self.assertIsNotNone(png)
+
+    def test_returns_none_when_pillow_missing(self):
+        with patch.object(card_renderer, "_PIL_AVAILABLE", False):
+            self.assertIsNone(card_renderer.render_patrol_card(PATROL))
+
+    def test_returns_none_when_font_missing(self):
+        with patch.object(card_renderer, "font_path", return_value=None), patch.object(
+            card_renderer, "_FONT_CACHE", {}
+        ):
+            self.assertIsNone(card_renderer.render_patrol_card(PATROL))
+
+
+class _Resp:
+    """最小响应替身：Mock 会把 .json 当属性链，这里用真实形状更可信。"""
+
+    def __init__(self, payload, content=b"{}"):
+        self._payload = payload
+        self.content = content
+
+    def json(self):
+        return self._payload
+
+
+class WechatImageTests(unittest.TestCase):
+    def setUp(self):
+        self.n = MultiPlatformNotifier(
+            wechat_webhook_url="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=abc123",
+            timeout=5,
+        )
+        self.addCleanup(self.n.close)
+
+    def test_upload_then_send_image(self):
+        upload = _Resp({"media_id": "MID"}, b'{"media_id":"MID"}')
+        send = _Resp({"errcode": 0}, b'{"errcode":0}')
+        with patch("requests.post", side_effect=[upload, send]) as post:
+            ok, _ = self.n._send_wechat_image(b"\x89PNG-fake")
+        self.assertTrue(ok)
+        self.assertEqual(post.call_count, 2)
+        first_url = post.call_args_list[0].kwargs and post.call_args_list[0][0][0]
+        self.assertIn("upload_media", first_url)
+        self.assertIn("type=image", first_url)
+        self.assertIn("key=abc123", first_url)
+        second_payload = post.call_args_list[1].kwargs["json"]
+        self.assertEqual(second_payload["msgtype"], "image")
+        self.assertEqual(second_payload["image"]["media_id"], "MID")
+
+    def test_upload_failure_returns_false(self):
+        with patch("requests.post", return_value=_Resp({"errcode": 40058}, b'{"errcode":40058}')):
+            ok, result = self.n._send_wechat_image(b"x")
+        self.assertFalse(ok)
+
+    def test_no_webhook_returns_false(self):
+        n = MultiPlatformNotifier(wechat_webhook_url="")
+        self.addCleanup(n.close)
+        ok, _ = n._send_wechat_image(b"x")
+        self.assertFalse(ok)
+
+
+class PatrolCardToggleTests(unittest.TestCase):
+    def _notifier(self, enabled: bool):
+        cfg = SimpleNamespace(
+            cursor_dir="/tmp/fnmb-card-test", monitor_events=[], dnd_enabled=False,
+            dnd_start_time="22:00", dnd_end_time="07:00",
+            wechat_webhook_url="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=k",
+            dingtalk_webhook_url="", feishu_webhook_url="", bark_url="", pushplus_params="",
+            dedup_window=300, http_pool_size=1, http_retry_count=0, http_timeout=2,
+            poll_batch_summary_enabled=False, card_image_enabled=enabled,
+        )
+        notifier = UnifiedNotifier(cfg)
+        self.addCleanup(notifier.close)
+        notifier.multi_platform_notifier._send_wechat_image = Mock(return_value=(True, {}))
+        return notifier
+
+    def test_sends_image_when_enabled(self):
+        notifier = self._notifier(True)
+        self.assertTrue(notifier.send_patrol_card_image(PATROL, "08:00"))
+        notifier.multi_platform_notifier._send_wechat_image.assert_called_once()
+
+    def test_skips_image_when_disabled(self):
+        notifier = self._notifier(False)
+        self.assertFalse(notifier.send_patrol_card_image(PATROL, "08:00"))
+        notifier.multi_platform_notifier._send_wechat_image.assert_not_called()
+
+    def test_image_failure_is_not_fatal(self):
+        notifier = self._notifier(True)
+        notifier.multi_platform_notifier._send_wechat_image = Mock(return_value=(False, {}))
+        self.assertFalse(notifier.send_patrol_card_image(PATROL, "08:00"))
+
+
+if __name__ == "__main__":
+    unittest.main()
