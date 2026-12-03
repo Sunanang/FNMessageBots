@@ -61,8 +61,8 @@ class CardRendererTests(unittest.TestCase):
                 {"hostname": "NAS", "cpu_percent": 10.0, "has_update": value})
             self.assertIsNotNone(png)
 
-    def test_update_row_only_when_known(self):
-        """有明确结论（True/False）才画系统更新；查询失败就不画，绝不写「未检查」。"""
+    def test_update_row_always_present_with_explicit_state(self):
+        """系统更新这行始终存在：已是最新 / 有新版 / 检查失败（不出现「未检查」）。"""
         import io
 
         from PIL import Image
@@ -78,19 +78,15 @@ class CardRendererTests(unittest.TestCase):
             png = card_renderer.render_patrol_card_full({**base_payload, **extra})
             self.assertIsNotNone(png, label)
             heights[label] = Image.open(io.BytesIO(png)).size[1]
-        self.assertEqual(heights["已是最新"], heights["有新版"],
-                         "有明确结论时高度应一致（都画了这一行）")
-        # 面板按行数算高度：6 项与 5 项都是 3 行，所以用「和完全没有这个字段时的图是否同一张」来判断
+        self.assertEqual(len(set(heights.values())), 1,
+                         f"四种状态的高度应一致（说明这一行都在画）: {heights}")
         baseline = card_renderer.render_patrol_card_full(dict(base_payload))
-        self.assertEqual(
-            card_renderer.render_patrol_card_full({**base_payload, "has_update": None}),
-            baseline, "查询失败时应与「没有这个字段」渲染完全一致（即这一行没画）")
-        self.assertEqual(
-            card_renderer.render_patrol_card_full({**base_payload, "has_update": "不检查"}),
-            baseline, "字符串值同样不画这一行")
-        self.assertNotEqual(
-            card_renderer.render_patrol_card_full({**base_payload, "has_update": False}),
-            baseline, "有明确结论时应该画出这一行")
+        for label, extra in (("已是最新", {"has_update": False}),
+                             ("未知", {"has_update": None}),
+                             ("旧版字符串", {"has_update": "不检查"})):
+            self.assertNotEqual(
+                card_renderer.render_patrol_card_full({**base_payload, **extra}), baseline,
+                f"{label} 时应画出这一行")
 
     def test_full_card_without_optional_fields_still_renders(self):
         png = card_renderer.render_patrol_card_full({"hostname": "NAS", "cpu_percent": 12.0})

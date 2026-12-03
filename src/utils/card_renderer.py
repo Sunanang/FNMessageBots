@@ -425,7 +425,10 @@ def render_patrol_card_full(payload: Dict[str, Any], *, collected_at: str = "", 
                 pairs.append(("系统更新", f"有新版 {latest}" if latest else "有可用更新"))
             else:
                 pairs.append(("系统更新", "已是最新"))
-        # 查询失败/结果未知时整行不画：宁可少一行，也不出现「未检查 / 未开启」这类占位词
+        elif "has_update" in p:
+            # 字段存在但不是布尔 = 查过了没查到（断网 / 接口异常），明确写「检查失败」
+            pairs.append(("系统更新", "检查失败"))
+        # 字段压根不存在（不是巡检采集的 payload）：不画这一行
         if have("lan_ip"):
             pairs.append(("局域网 IP", str(p["lan_ip"])))
         if have("wan_ip"):
