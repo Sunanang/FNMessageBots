@@ -1,4 +1,4 @@
-"""巡检配图：渲染器可用性、无字体降级、企微两步发图、总开关。"""
+"""巡检配图：渲染器可用性、无字体降级、企微/邮件发图、总开关。"""
 import sys
 import unittest
 from pathlib import Path
@@ -732,6 +732,122 @@ class WechatImageTests(unittest.TestCase):
         self.assertFalse(ok)
 
 
+class WecomAppImageTests(unittest.TestCase):
+    def setUp(self):
+        self.params = (
+            '{"corp_id":"wwcid","corp_secret":"sec","agent_id":"1000002",'
+            '"to_user":"Lando","api_base":"https://qyapi.example.test"}'
+        )
+        self.n = MultiPlatformNotifier(wecom_app_params=self.params, timeout=5)
+        self.addCleanup(self.n.close)
+
+    def test_upload_then_send_image(self):
+        png = b"\x89PNG-fake"
+        calls = {"multipart": 0, "post": 0}
+
+        def fake_token(f, force_refresh=False):
+            return "tok", {"success": True}
+
+        def fake_multipart(url, *, files=None, params=None, **kwargs):
+            calls["multipart"] += 1
+            self.assertIn("/cgi-bin/media/upload", url)
+            self.assertEqual((params or {}).get("type"), "image")
+            self.assertIn("media", files or {})
+            return {"success": True, "response": {"errcode": 0, "media_id": "MEDIA1"}, "error": None}
+
+        def fake_post(url, payload, headers=None):
+            calls["post"] += 1
+            self.assertIn("/cgi-bin/message/send", url)
+            self.assertEqual(payload.get("msgtype"), "image")
+            self.assertEqual(payload.get("image", {}).get("media_id"), "MEDIA1")
+            self.assertEqual(payload.get("agentid"), 1000002)
+            return {"success": True, "response": {"errcode": 0}, "error": None}
+
+        with patch.object(self.n, "_wecom_access_token", side_effect=fake_token), \
+             patch.object(self.n.connection_pool, "post_multipart", side_effect=fake_multipart), \
+             patch.object(self.n.connection_pool, "post", side_effect=fake_post):
+            ok, detail = self.n._send_wecom_app_image(png)
+        self.assertTrue(ok, detail)
+        self.assertEqual(calls["multipart"], 1)
+        self.assertEqual(calls["post"], 1)
+        self.assertEqual(detail.get("channel"), "企业微信应用图片")
+
+    def test_upload_failure_returns_false(self):
+        with patch.object(self.n, "_wecom_access_token", return_value=("tok", {"success": True})), \
+             patch.object(
+                 self.n.connection_pool,
+                 "post_multipart",
+                 return_value={"success": False, "response": {"errcode": 40004}, "error": "invalid media"},
+             ):
+            ok, detail = self.n._send_wecom_app_image(b"x")
+        self.assertFalse(ok)
+        self.assertIn("invalid media", detail.get("error") or "")
+
+
+class SmtpImageTests(unittest.TestCase):
+    def setUp(self):
+        self.params = (
+            '{"server":"smtp.example.test","port":465,"username":"u@ex.com",'
+            '"password":"pw","to":"a@ex.com","from":"通知"}'
+        )
+        self.n = MultiPlatformNotifier(smtp_params=self.params, title_prefix="飞牛NAS", timeout=5)
+        self.addCleanup(self.n.close)
+
+    def test_attaches_png(self):
+        png = b"\x89PNG-fake"
+        seen = {}
+
+        def fake_deliver(cfg, *, subject, body, png=None, png_filename="patrol.png"):
+            seen["subject"] = subject
+            seen["body"] = body
+            seen["png"] = png
+            seen["filename"] = png_filename
+            return {"success": True, "response": {"has_image": True}, "error": None}
+
+        with patch.object(self.n, "_smtp_deliver_one", side_effect=fake_deliver):
+            ok, detail = self.n._send_smtp_image(png)
+        self.assertTrue(ok, detail)
+        self.assertEqual(seen["png"], png)
+        self.assertEqual(seen["filename"], "patrol.png")
+        self.assertIn("巡检", seen["subject"])
+        self.assertIn("附件", seen["body"])
+        self.assertEqual(detail.get("channel"), "SMTP邮件图片")
+
+    def test_empty_png_returns_false(self):
+        ok, _ = self.n._send_smtp_image(b"")
+        self.assertFalse(ok)
+
+
+class PatrolImageFanoutTests(unittest.TestCase):
+    def test_fans_out_to_configured_channels_only(self):
+        n = MultiPlatformNotifier(
+            wechat_webhook_url="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=k",
+            smtp_params='{"server":"s","port":465,"username":"u","password":"p","to":"t@e.com"}',
+            timeout=5,
+        )
+        self.addCleanup(n.close)
+        with patch.object(n, "_send_wechat_image", return_value=(True, {"channel": "企业微信图片", "success": True})) as wx, \
+             patch.object(n, "_send_wecom_app_image", return_value=(True, {"channel": "企业微信应用图片", "success": True})) as app, \
+             patch.object(n, "_send_smtp_image", return_value=(False, {"channel": "SMTP邮件图片", "success": False})) as smtp:
+            ok, results = n.send_patrol_images(b"\x89PNG")
+        self.assertTrue(ok)
+        wx.assert_called_once()
+        app.assert_not_called()
+        smtp.assert_called_once()
+        self.assertEqual(len(results), 2)
+
+    def test_smtp_only_can_succeed(self):
+        n = MultiPlatformNotifier(
+            smtp_params='{"server":"s","port":465,"username":"u","password":"p","to":"t@e.com"}',
+            timeout=5,
+        )
+        self.addCleanup(n.close)
+        with patch.object(n, "_send_smtp_image", return_value=(True, {"channel": "SMTP邮件图片", "success": True})):
+            ok, results = n.send_patrol_images(b"\x89PNG")
+        self.assertTrue(ok)
+        self.assertEqual(len(results), 1)
+
+
 class WechatImageLiveTests(unittest.TestCase):
     """起一个本地假企业微信，走真实 HTTP 验证 base64 图片消息。"""
 
@@ -941,6 +1057,31 @@ class PatrolCardToggleTests(unittest.TestCase):
             self.assertTrue(notifier.send_patrol_card_image(PATROL, "08:00"))
         kwargs = render.call_args.kwargs
         self.assertEqual(kwargs.get("version"), get_app_version())
+
+    def test_smtp_only_channel_can_deliver_card(self):
+        cfg = SimpleNamespace(
+            cursor_dir="/tmp/fnmb-card-test", monitor_events=[], dnd_enabled=False,
+            dnd_start_time="22:00", dnd_end_time="07:00",
+            wechat_webhook_url="", dingtalk_webhook_url="", feishu_webhook_url="",
+            bark_url="", pushplus_params="",
+            dedup_window=300, http_pool_size=1, http_retry_count=0, http_timeout=2,
+            poll_batch_summary_enabled=False, card_image_enabled=True,
+            smtp_params='{"server":"s","port":465,"username":"u","password":"p","to":"t@e.com"}',
+            wecom_app_params="",
+        )
+        notifier = UnifiedNotifier(cfg)
+        self.addCleanup(notifier.close)
+        notifier.multi_platform_notifier._send_smtp_image = Mock(
+            return_value=(True, {"channel": "SMTP邮件图片", "success": True})
+        )
+        with patch.object(card_renderer, "render_patrol_card_full",
+                          return_value=b"\x89PNG\r\n\x1a\n" + b"\0" * 64), \
+             patch("utils.push_stats.record") as stats, \
+             patch("utils.push_history.add_record") as history:
+            self.assertTrue(notifier.send_patrol_card_image(PATROL, "08:00"))
+        notifier.multi_platform_notifier._send_smtp_image.assert_called_once()
+        stats.assert_called_once_with(True)
+        self.assertIn("SMTP邮件图片", (history.call_args.kwargs.get("summary") or ""))
 
 
 class UpsStatusParseTests(unittest.TestCase):
