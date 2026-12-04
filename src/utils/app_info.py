@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 # 发版时改这里；tests/test_user_management_events.py 会核对 pyproject / fpk/manifest
-APP_VERSION = "2.10.3"
+APP_VERSION = "2.11.0"
 
 
 def get_app_version() -> str:
