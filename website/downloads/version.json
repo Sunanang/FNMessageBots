@@ -1,18 +1,18 @@
 {
-  "tag": "v2.10.3",
-  "name": "FnMessageBot 2.10.3",
-  "publishedAt": "2026-12-03",
-  "releasePage": "https://github.com/Sunanang/FNMessageBots/releases/tag/v2.10.3",
+  "tag": "v2.11.0",
+  "name": "FnMessageBot 2.11.0",
+  "publishedAt": "2026-12-04",
+  "releasePage": "https://github.com/Sunanang/FNMessageBots/releases/tag/v2.11.0",
   "assets": [
     {
-      "name": "FnMessageBot-2.10.3-root.fpk",
-      "size": 17403937,
-      "sha256": "01d539c9085a42ba42af51506e5c88423e6fab921413dcc8452149262729cb0d"
+      "name": "FnMessageBot-2.11.0-root.fpk",
+      "size": 17403968,
+      "sha256": "95f408aac28156837d32a9355a01cd81db8705bbc96d0430e5a9810bbfd5e545"
     },
     {
-      "name": "FnMessageBot-2.10.3.fpk",
-      "size": 17403986,
-      "sha256": "18ca2c3cdcc4e61b07a9fcb13bf7acb8bb519ef7b401f96e2d492c3acfb43684"
+      "name": "FnMessageBot-2.11.0.fpk",
+      "size": 17403993,
+      "sha256": "e6d9b59a3737000a38ca14dcfd70681f5235e7c976274bb634d435b2dd38c57b"
     }
   ]
 }
