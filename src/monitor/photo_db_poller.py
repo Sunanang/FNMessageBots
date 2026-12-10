@@ -197,7 +197,14 @@ class PhotoDBPoller:
 
     def _prune_dedup(self) -> None:
         now = int(time.time())
-        self._dedup_seen = {k: v for k, v in self._dedup_seen.items() if int(v) >= now - _DEDUP_TTL}
+        cutoff = now - _DEDUP_TTL
+        # 已过期分享永不过期清理：过期查询（valid_to <= now）会一直命中同一行，
+        # 若随 TTL 清掉去重记录，会在约 30 天后周期性重复推送同一批过期事件。
+        keep_prefix = f"{PHOTO_SHARE_EXPIRED}|"
+        self._dedup_seen = {
+            k: v for k, v in self._dedup_seen.items()
+            if k.startswith(keep_prefix) or int(v) >= cutoff
+        }
 
     def _connect(self) -> sqlite3.Connection:
         # 仅做轮询读取，使用只读连接避免要求数据库目录可写（WAL/journal 权限）
@@ -655,7 +662,9 @@ class PhotoDBPoller:
     def _run_loop(self) -> None:
         self._load_dedup()
         state = self._load_state()
-        # 每次启动重新建立基线（水位）；人脸冷却批次与音乐 pending 一样跨重启保留。
+        # 每次启动重新建立基线（水位），重启前的历史数据不补报。
+        # 人脸冷却批次不跨重启保留：首次 _poll_once 里 _baseline() 会清空 face_pending。
+        # 下面仅在状态文件损坏、face_pending 非 dict 时兜底成空结构，避免下游取值报错。
         state["initialized"] = False
         if not isinstance(state.get("face_pending"), dict):
             state["face_pending"] = self._empty_face_pending()

@@ -151,6 +151,11 @@ class EventProcessor:
         self.ssh_auth_fail_cache = {}
         self.ssh_auth_fail_window = 5  # 秒
         self.ssh_auth_fail_cache_max = 10000
+        # 无效用户尝试去重缓存：同一次尝试会产生 "Invalid user" 与 "Failed ... for invalid user"
+        # 两条日志，按 IP+user 短窗口合并，避免重复推送。
+        self.ssh_invalid_user_cache = {}
+        self.ssh_invalid_user_window = 5  # 秒
+        self.ssh_invalid_user_cache_max = 10000
         
         # SSH事件合并（短窗口内合并相近事件）
         self.ssh_merge_window = 5  # 秒
@@ -517,6 +522,22 @@ class EventProcessor:
         """处理SSH无效用户尝试事件"""
         user = event_data.get('user', 'unknown')
         ip = event_data.get('IP', 'unknown')
+        # 同一次尝试会同时产生 "Invalid user X" 与 "Failed ... for invalid user X" 两条日志，
+        # 按 IP+user 短窗口去重，避免重复推送（与 _handle_ssh_auth_failed 一致）。
+        key = f"{ip or 'unknown'}|{user or 'unknown'}"
+        now = datetime.now().timestamp()
+        last_ts = self.ssh_invalid_user_cache.get(key)
+        if last_ts and (now - last_ts) < self.ssh_invalid_user_window:
+            self.logger.debug(f"SSH无效用户去重: {user}@{ip}")
+            return
+        self.ssh_invalid_user_cache[key] = now
+        # 清理过期缓存，控制规模
+        if len(self.ssh_invalid_user_cache) > self.ssh_invalid_user_cache_max:
+            cutoff = now - (self.ssh_invalid_user_window * 2)
+            self.ssh_invalid_user_cache = {
+                k: ts for k, ts in self.ssh_invalid_user_cache.items()
+                if ts >= cutoff
+            }
         self.logger.warning(f"SSH无效用户尝试: {user}@{ip}")
         raw_log = getattr(entry, 'raw_data', '{}')
         timestamp = getattr(entry, 'timestamp', datetime.now().strftime('%Y-%m-%d %H:%M:%S'))

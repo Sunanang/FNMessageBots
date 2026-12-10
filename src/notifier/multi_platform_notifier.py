@@ -1011,8 +1011,15 @@ class MultiPlatformNotifier:
         return {**result, "success": False, "error": str(error)}
 
     def _send_to_wechat(self, message: MultiPlatformMessage) -> tuple:
-        """发送到企业微信。返回 (是否有任一成功, 渠道结果 dict)。"""
+        """发送到企业微信。返回 (是否有任一成功, 渠道结果 dict)。
+
+        企业微信群机器人文本消息上限约 2048 字节，超长会被整条拒绝；批量汇总可能远超此值，
+        这里统一按 WECOM_TEXT_MAX_BYTES 截断，保证消息能送达（正文细节见其它渠道/推送历史）。
+        """
         payload = message.to_wechat_format()
+        text = payload.get("text")
+        if isinstance(text, dict):
+            text["content"] = _truncate_utf8(str(text.get("content") or ""), WECOM_TEXT_MAX_BYTES)
         urls = self._iter_urls(self.wechat_webhook_url)
         results = [self.connection_pool.post(url, payload) for url in urls]
         any_ok = any(r.get("success") for r in results)

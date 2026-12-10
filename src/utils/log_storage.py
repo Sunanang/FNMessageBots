@@ -420,6 +420,13 @@ class LogStorage:
             删除的文件数
         """
         try:
+            try:
+                days_to_keep = int(days_to_keep)
+            except (TypeError, ValueError):
+                return 0
+            if days_to_keep <= 0:
+                # 非正数视为“不清理”，避免误配置成 0/负数时得到未来时间点、把日志全部删掉。
+                return 0
             deleted_count = 0
             cutoff_date = datetime.now() - timedelta(days=days_to_keep)
             
