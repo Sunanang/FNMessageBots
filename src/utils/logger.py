@@ -74,6 +74,13 @@ def cleanup_old_logs(log_dir: str, max_age_days: int = 7):
     if not log_path.exists():
         return
     
+    try:
+        max_age_days = int(max_age_days)
+    except (TypeError, ValueError):
+        return
+    if max_age_days <= 0:
+        # 非正数视为“不清理”，避免误配置把运行日志全部删掉。
+        return
     cutoff_date = datetime.now() - timedelta(days=max_age_days)
     
     # 查找所有匹配的日志文件

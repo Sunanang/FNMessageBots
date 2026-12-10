@@ -1011,8 +1011,15 @@ class MultiPlatformNotifier:
         return {**result, "success": False, "error": str(error)}
 
     def _send_to_wechat(self, message: MultiPlatformMessage) -> tuple:
-        """发送到企业微信。返回 (是否有任一成功, 渠道结果 dict)。"""
+        """发送到企业微信。返回 (是否有任一成功, 渠道结果 dict)。
+
+        企业微信群机器人文本消息上限约 2048 字节，超长会被整条拒绝；批量汇总可能远超此值，
+        这里统一按 WECOM_TEXT_MAX_BYTES 截断，保证消息能送达（正文细节见其它渠道/推送历史）。
+        """
         payload = message.to_wechat_format()
+        text = payload.get("text")
+        if isinstance(text, dict):
+            text["content"] = _truncate_utf8(str(text.get("content") or ""), WECOM_TEXT_MAX_BYTES)
         urls = self._iter_urls(self.wechat_webhook_url)
         results = [self.connection_pool.post(url, payload) for url in urls]
         any_ok = any(r.get("success") for r in results)
@@ -1028,6 +1035,32 @@ class MultiPlatformNotifier:
             return data if isinstance(data, dict) else {}
         except Exception:
             return {}
+
+    def has_image_channels(self) -> bool:
+        """是否配置了任一支持巡检配图的渠道（企微机器人 / 企微应用 / SMTP）。"""
+        return bool(self.wechat_webhook_url or self.wecom_app_params or self.smtp_params)
+
+    def send_patrol_images(self, png: bytes, *, caption: str = "") -> Tuple[bool, List[Dict[str, Any]]]:
+        """向所有已配置的配图渠道推送 PNG；任一成功即视为成功。"""
+        if not png:
+            return False, [self._channel_result("巡检配图", [{"success": False, "error": "空图片"}])]
+        channel_results: List[Dict[str, Any]] = []
+        any_ok = False
+        if self.wechat_webhook_url:
+            ok, cr = self._send_wechat_image(png, caption=caption)
+            channel_results.append(cr)
+            any_ok = any_ok or ok
+        if self.wecom_app_params:
+            ok, cr = self._send_wecom_app_image(png, caption=caption)
+            channel_results.append(cr)
+            any_ok = any_ok or ok
+        if self.smtp_params:
+            ok, cr = self._send_smtp_image(png, caption=caption)
+            channel_results.append(cr)
+            any_ok = any_ok or ok
+        if not channel_results:
+            return False, [self._channel_result("巡检配图", [{"success": False, "error": "未配置配图渠道"}])]
+        return any_ok, channel_results
 
     def _send_wechat_image(self, png: bytes, *, caption: str = "") -> tuple:
         """把 PNG 作为图片消息发到企业微信群机器人。
@@ -1249,11 +1282,111 @@ class MultiPlatformNotifier:
         any_ok = any(r.get("success") for r in results)
         return any_ok, self._channel_result("魔法推送", results)
 
+    def _smtp_deliver_one(
+        self,
+        cfg: Dict[str, Any],
+        *,
+        subject: str,
+        body: str,
+        png: Optional[bytes] = None,
+        png_filename: str = "patrol.png",
+    ) -> Dict[str, Any]:
+        """按一条 SMTP JSON 配置投递邮件；可选附带 PNG。返回单条 result dict。"""
+        server = (cfg.get("server") or "").strip()
+        username = (cfg.get("username") or "").strip()
+        password = cfg.get("password") or ""
+        to_raw = (cfg.get("to") or "").strip()
+        from_addr = (cfg.get("from") or username).strip()
+        if not server or not username or not password or not to_raw:
+            return {"success": False, "response": None, "error": "缺少 server/username/password/to"}
+
+        recipients = [x.strip() for x in to_raw.split(",") if x.strip()]
+        if not recipients:
+            return {"success": False, "response": None, "error": "收件人不能为空"}
+
+        try:
+            port = int(cfg.get("port", 465))
+        except (TypeError, ValueError):
+            return {"success": False, "response": None, "error": "端口必须是整数"}
+
+        em = EmailMessage()
+        em["Subject"] = (subject or "").strip() or "系统通知"
+        if from_addr and "@" not in from_addr:
+            # 用户填写昵称时，按 RFC 组装为“昵称 <登录邮箱>”。
+            em["From"] = formataddr((str(Header(from_addr, "utf-8")), username))
+        else:
+            em["From"] = from_addr or username
+        em["To"] = ", ".join(recipients)
+        text = (body or "").strip() or "系统通知"
+        em.set_content(text)
+        if png:
+            em.add_attachment(
+                png,
+                maintype="image",
+                subtype="png",
+                filename=png_filename or "patrol.png",
+            )
+
+        # 按端口自动判定加密方式：465 用 SMTP_SSL，其它端口走 STARTTLS。
+        if port == 465:
+            with smtplib.SMTP_SSL(server, port, timeout=15, context=ssl.create_default_context()) as client:
+                client.login(username, password)
+                # 兼容多数服务商限制：信封发件人必须是登录账号。
+                client.send_message(em, from_addr=username, to_addrs=recipients)
+        else:
+            with smtplib.SMTP(server, port, timeout=15) as client:
+                client.ehlo()
+                client.starttls(context=ssl.create_default_context())
+                client.ehlo()
+                client.login(username, password)
+                # 兼容多数服务商限制：信封发件人必须是登录账号。
+                client.send_message(em, from_addr=username, to_addrs=recipients)
+
+        return {
+            "success": True,
+            "response": {
+                "to": recipients,
+                "port": port,
+                "secure_mode": ("ssl" if port == 465 else "starttls"),
+                "has_image": bool(png),
+            },
+            "error": None,
+        }
+
     def _send_to_smtp(self, message: MultiPlatformMessage) -> tuple:
         """发送到 SMTP 邮件。返回 (是否有任一成功, 渠道结果 dict)。"""
         param_list = self._iter_urls(self.smtp_params)
         if not param_list:
             return False, {"channel": "SMTP邮件", "success": False, "response": None, "error": "未配置"}
+        results = []
+        subject = (message.title or "").strip() or "系统通知"
+        body = (message.content or "").strip()
+        if not body and message.title:
+            body = (message.title or "").strip()
+        for param_str in param_list:
+            try:
+                cfg = json.loads(param_str)
+                if not isinstance(cfg, dict):
+                    results.append({"success": False, "response": None, "error": "参数须为 JSON 对象"})
+                    continue
+                results.append(self._smtp_deliver_one(cfg, subject=subject, body=body or "系统通知"))
+            except json.JSONDecodeError:
+                results.append({"success": False, "response": None, "error": "参数 JSON 解析失败"})
+            except Exception as e:
+                results.append({"success": False, "response": None, "error": str(e)[:120]})
+        any_ok = any(r.get("success") for r in results)
+        return any_ok, self._channel_result("SMTP邮件", results)
+
+    def _send_smtp_image(self, png: bytes, *, caption: str = "") -> tuple:
+        """把 PNG 作为邮件附件发出。返回 (是否有任一成功, 渠道结果 dict)。"""
+        param_list = self._iter_urls(self.smtp_params)
+        if not param_list:
+            return False, {"channel": "SMTP邮件图片", "success": False, "response": None, "error": "未配置"}
+        if not png:
+            return False, self._channel_result("SMTP邮件图片", [{"success": False, "error": "空图片"}])
+        prefix = (self.title_prefix or "").strip() or "飞牛NAS"
+        subject = (caption or "").strip() or f"{prefix} 巡检健康面板"
+        body = "巡检健康面板见附件。"
         results = []
         for param_str in param_list:
             try:
@@ -1261,64 +1394,25 @@ class MultiPlatformNotifier:
                 if not isinstance(cfg, dict):
                     results.append({"success": False, "response": None, "error": "参数须为 JSON 对象"})
                     continue
-                server = (cfg.get("server") or "").strip()
-                username = (cfg.get("username") or "").strip()
-                password = cfg.get("password") or ""
-                to_raw = (cfg.get("to") or "").strip()
-                from_addr = (cfg.get("from") or username).strip()
-                if not server or not username or not password or not to_raw:
-                    results.append({"success": False, "response": None, "error": "缺少 server/username/password/to"})
-                    continue
-
-                recipients = [x.strip() for x in to_raw.split(",") if x.strip()]
-                if not recipients:
-                    results.append({"success": False, "response": None, "error": "收件人不能为空"})
-                    continue
-
-                try:
-                    port = int(cfg.get("port", 465))
-                except (TypeError, ValueError):
-                    results.append({"success": False, "response": None, "error": "端口必须是整数"})
-                    continue
-                em = EmailMessage()
-                em["Subject"] = (message.title or "").strip() or "系统通知"
-                if from_addr and "@" not in from_addr:
-                    # 用户填写昵称时，按 RFC 组装为“昵称 <登录邮箱>”。
-                    em["From"] = formataddr((str(Header(from_addr, "utf-8")), username))
-                else:
-                    em["From"] = from_addr or username
-                em["To"] = ", ".join(recipients)
-                body = (message.content or "").strip()
-                if not body and message.title:
-                    body = (message.title or "").strip()
-                em.set_content(body or "系统通知")
-
-                # 按端口自动判定加密方式：465 用 SMTP_SSL，其它端口走 STARTTLS。
-                if port == 465:
-                    with smtplib.SMTP_SSL(server, port, timeout=15, context=ssl.create_default_context()) as client:
-                        client.login(username, password)
-                        # 兼容多数服务商限制：信封发件人必须是登录账号。
-                        client.send_message(em, from_addr=username, to_addrs=recipients)
-                else:
-                    with smtplib.SMTP(server, port, timeout=15) as client:
-                        client.ehlo()
-                        client.starttls(context=ssl.create_default_context())
-                        client.ehlo()
-                        client.login(username, password)
-                        # 兼容多数服务商限制：信封发件人必须是登录账号。
-                        client.send_message(em, from_addr=username, to_addrs=recipients)
-
-                results.append({
-                    "success": True,
-                    "response": {"to": recipients, "port": port, "secure_mode": ("ssl" if port == 465 else "starttls")},
-                    "error": None
-                })
+                results.append(
+                    self._smtp_deliver_one(
+                        cfg,
+                        subject=subject,
+                        body=body,
+                        png=png,
+                        png_filename="patrol.png",
+                    )
+                )
             except json.JSONDecodeError:
                 results.append({"success": False, "response": None, "error": "参数 JSON 解析失败"})
             except Exception as e:
                 results.append({"success": False, "response": None, "error": str(e)[:120]})
         any_ok = any(r.get("success") for r in results)
-        return any_ok, self._channel_result("SMTP邮件", results)
+        if not any_ok:
+            errors = [str(r.get("error")) for r in results if r.get("error")]
+            if errors:
+                self.logger.warning("SMTP 图片邮件发送失败: %s", "; ".join(errors)[:300])
+        return any_ok, self._channel_result("SMTP邮件图片", results)
 
     def _send_to_extra_channels(
         self,
@@ -1416,6 +1510,92 @@ class MultiPlatformNotifier:
             results.append(result)
         any_ok = any(r.get("success") for r in results)
         return any_ok, self._channel_result("企业微信应用", results)
+
+    def _wecom_upload_image(self, f: Dict[str, Any], png: bytes) -> Tuple[str, Dict[str, Any]]:
+        """上传临时素材，返回 (media_id, 请求结果)；失败时 media_id 为空。"""
+        result: Dict[str, Any] = {}
+        for attempt in range(2):
+            token, tr = self._wecom_access_token(f, force_refresh=attempt > 0)
+            if not token:
+                return "", tr
+            result = self.connection_pool.post_multipart(
+                f"{f['api_base']}/cgi-bin/media/upload",
+                files={"media": ("patrol.png", png, "image/png")},
+                params={"access_token": token, "type": "image"},
+            )
+            body = result.get("response") if isinstance(result.get("response"), dict) else {}
+            if result.get("success") or body.get("errcode") not in WECOM_TOKEN_INVALID_CODES:
+                break
+        body = result.get("response") if isinstance(result.get("response"), dict) else {}
+        media_id = str(body.get("media_id") or "") if result.get("success") else ""
+        if result.get("success") and not media_id:
+            result = {"success": False, "response": body, "error": "上传成功但未返回 media_id"}
+        return media_id, result
+
+    def _send_wecom_app_image(self, png: bytes, *, caption: str = "") -> tuple:
+        """企业微信应用：upload 临时图片 → message/send（msgtype=image）。"""
+        param_list = self._iter_urls(self.wecom_app_params)
+        if not param_list:
+            return False, {"channel": "企业微信应用图片", "success": False, "response": None, "error": "未配置"}
+        if not png:
+            return False, self._channel_result("企业微信应用图片", [{"success": False, "error": "空图片"}])
+        results = []
+        for param_str in param_list:
+            obj, err = parse_json_object(param_str, "企业微信应用")
+            if err or obj is None:
+                results.append({"success": False, "response": None, "error": err})
+                continue
+            err = validate_wecom_app(obj)
+            if err:
+                results.append({"success": False, "response": None, "error": err})
+                continue
+            f = wecom_app_fields(obj)
+            media_id, upload_result = self._wecom_upload_image(f, png)
+            if not media_id:
+                body = upload_result.get("response") if isinstance(upload_result.get("response"), dict) else {}
+                if not upload_result.get("success") and body.get("errcode") == 60020:
+                    upload_result = {
+                        **upload_result,
+                        "error": f"{upload_result.get('error')}（需在企业微信后台为该应用配置「企业可信IP」，"
+                        "或在 API 地址中填写可信代理）",
+                    }
+                results.append(upload_result)
+                continue
+            payload = {
+                "touser": f["to_user"],
+                "toparty": f["to_party"],
+                "totag": f["to_tag"],
+                "msgtype": "image",
+                "agentid": int(f["agent_id"]),
+                "image": {"media_id": media_id},
+            }
+            result: Dict[str, Any] = {}
+            for attempt in range(2):
+                token, tr = self._wecom_access_token(f, force_refresh=attempt > 0)
+                if not token:
+                    result = tr
+                    break
+                result = self.connection_pool.post(
+                    f"{f['api_base']}/cgi-bin/message/send?access_token={urllib.parse.quote(token, safe='')}",
+                    payload,
+                )
+                body = result.get("response") if isinstance(result.get("response"), dict) else {}
+                if result.get("success") or body.get("errcode") not in WECOM_TOKEN_INVALID_CODES:
+                    break
+            body = result.get("response") if isinstance(result.get("response"), dict) else {}
+            if not result.get("success") and body.get("errcode") == 60020:
+                result = {
+                    **result,
+                    "error": f"{result.get('error')}（需在企业微信后台为该应用配置「企业可信IP」，"
+                    "或在 API 地址中填写可信代理）",
+                }
+            results.append(result)
+        any_ok = any(r.get("success") for r in results)
+        if not any_ok:
+            errors = [str(r.get("error")) for r in results if r.get("error")]
+            if errors:
+                self.logger.warning("企业微信应用图片发送失败: %s", "; ".join(errors)[:300])
+        return any_ok, self._channel_result("企业微信应用图片", results)
 
     def _send_to_webhook(self, message: MultiPlatformMessage) -> tuple:
         """通用 Webhook：按用户配置的方法、请求头、请求体模板发送。"""

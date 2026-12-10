@@ -151,6 +151,25 @@ class ConnectionPool:
         """发送 JSON POST 请求，返回值同 request。"""
         return self.request("POST", url, json_body=data, headers=headers)
 
+    def post_multipart(
+        self,
+        url: str,
+        *,
+        files: Mapping[str, Any],
+        data: Optional[Mapping[str, str]] = None,
+        params: Optional[Mapping[str, str]] = None,
+        check_errcode: bool = True,
+    ) -> Dict[str, Any]:
+        """multipart/form-data POST（企业微信 upload_media 等）；勿带 JSON Content-Type。"""
+        return self.request(
+            "POST",
+            url,
+            files=files,
+            form_data=data,
+            params=params,
+            check_errcode=check_errcode,
+        )
+
     def request(
         self,
         method: str,
@@ -158,12 +177,14 @@ class ConnectionPool:
         *,
         json_body: Any = None,
         body: Optional[str] = None,
+        files: Optional[Mapping[str, Any]] = None,
+        form_data: Optional[Mapping[str, str]] = None,
         headers: Optional[Mapping[str, str]] = None,
         params: Optional[Mapping[str, str]] = None,
         check_errcode: bool = True,
     ) -> Dict[str, Any]:
         """
-        发送 HTTP 请求（json_body 与 body 二选一；body 为已编码的原始字符串）。
+        发送 HTTP 请求（json_body / body / files 三选一；body 为已编码的原始字符串）。
 
         Returns:
             {"success": bool, "response": dict|None, "error": str|None}
@@ -176,13 +197,17 @@ class ConnectionPool:
         out: Dict[str, Any] = {"success": False, "response": None, "error": None}
         try:
             kwargs: Dict[str, Any] = {"timeout": self.timeout}
-            if json_body is not None:
+            if files is not None:
+                kwargs["files"] = dict(files)
+                if form_data is not None:
+                    kwargs["data"] = dict(form_data)
+            elif json_body is not None:
                 kwargs["json"] = json_body
             elif body is not None:
                 kwargs["data"] = body.encode("utf-8")
             merged_headers: Dict[str, Optional[str]] = dict(headers or {})
-            if json_body is None and body is None:
-                # 无请求体时不带会话默认的 JSON Content-Type（None 表示移除）
+            if files is not None or (json_body is None and body is None):
+                # multipart / 无请求体：去掉会话默认 JSON Content-Type，交给 requests 生成 boundary
                 merged_headers.setdefault("Content-Type", None)
             if merged_headers:
                 kwargs["headers"] = merged_headers

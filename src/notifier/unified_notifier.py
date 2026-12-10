@@ -1054,11 +1054,11 @@ class UnifiedNotifier:
         )
     
     def send_patrol_card_image(self, payload: Dict[str, Any], timestamp: str = "") -> bool:
-        """把巡检结果画成图片推送（仅企业微信）。成功时调用方应跳过文字；失败返回 False 以便回退。"""
+        """把巡检结果画成图片推送（企微机器人 / 企微应用 / SMTP）。成功时调用方应跳过文字；失败返回 False 以便回退。"""
         if not getattr(self.config, "card_image_enabled", False):
             return False
         mp = self.multi_platform_notifier
-        if mp is None or not getattr(mp, "wechat_webhook_url", ""):
+        if mp is None or not mp.has_image_channels():
             return False
         # 启动静默期内不发图，交给文字路径做 should_suppress 计数，避免漏折又刷图
         window = getattr(self, "_startup_quiet", None)
@@ -1083,10 +1083,10 @@ class UnifiedNotifier:
             if not png:
                 self.logger.debug("巡检卡片渲染不可用，跳过配图")
                 return False
-            ok, channel_detail = mp._send_wechat_image(png)
+            ok, channel_results = mp.send_patrol_images(png)
             if ok:
                 self.logger.info("巡检卡片已发送（%s 字节）", len(png))
-                self._record_patrol_card_delivery(payload, timestamp, channel_detail)
+                self._record_patrol_card_delivery(payload, timestamp, channel_results)
             else:
                 self.logger.warning("巡检卡片发送失败，将回退文字推送")
             return bool(ok)
@@ -1110,10 +1110,21 @@ class UnifiedNotifier:
         try:
             from utils.push_history import add_record as add_push_history
 
+            if isinstance(channel_detail, list):
+                channel_results = [c for c in channel_detail if isinstance(c, dict)]
+            elif isinstance(channel_detail, dict):
+                channel_results = [channel_detail]
+            else:
+                channel_results = []
+            ok_names = [
+                str(c.get("channel") or "").strip()
+                for c in channel_results
+                if c.get("success") and str(c.get("channel") or "").strip()
+            ]
+            channel_label = "、".join(ok_names) if ok_names else "配图渠道"
             host = str((payload or {}).get("hostname") or "").strip()
-            parts = [p for p in ((timestamp or "").strip(), "巡检配图已推送（企业微信）", host) if p]
+            parts = [p for p in ((timestamp or "").strip(), f"巡检配图已推送（{channel_label}）", host) if p]
             summary = " ｜ ".join(parts)[:500]
-            channel_results = [channel_detail] if isinstance(channel_detail, dict) else []
             event_data = {}
             if isinstance(payload, dict):
                 for key in (
