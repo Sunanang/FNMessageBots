@@ -20,7 +20,7 @@ if __name__ == "__main__":
 
 from flask import Flask, jsonify, request, render_template, send_from_directory, abort, redirect, url_for, g
 
-from notifier.channel_params import validate_channel_json
+from notifier.channel_params import parse_feishu_template, validate_channel_json
 from notifier.multi_platform_notifier import MultiPlatformNotifier
 from web.access_guard import LoginRateLimiter
 from web.access_guard import SetupCodeStore
@@ -616,6 +616,7 @@ def create_app(on_config_saved=None) -> Flask:
             "channels": channels,
             "title_prefix": _title_prefix_from_dict(raw),
             "bark_icon": (raw.get("bark_icon") or "").strip(),
+            "feishu_payload_template": raw.get("feishu_payload_template", ""),
             "log_retention_days": int(raw.get("log_retention_days", raw.get("max_log_age", 7))),
             "logger_poll_interval": int(raw.get("logger_poll_interval", 3)),
             "dnd_enabled": as_bool(raw.get("dnd_enabled", False), False),
@@ -817,6 +818,12 @@ def create_app(on_config_saved=None) -> Flask:
         flat_keys = _sync_channel_flat_keys(channels)
 
         raw = _load_raw_config()
+        if "feishu_payload_template" in payload:
+            template = payload["feishu_payload_template"]
+            _, err = parse_feishu_template(template)
+            if err:
+                return jsonify({"ok": False, "message": err}), 400
+            raw["feishu_payload_template"] = template.strip()
         previous_password_enabled = _password_enabled()
         password_enabled = payload.get("web_password_enabled", previous_password_enabled)
         if not isinstance(password_enabled, bool):

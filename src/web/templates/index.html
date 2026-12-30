@@ -1226,6 +1226,16 @@
           </table>
           <input type="hidden" id="input-bark-icon" value="" />
         </div>
+        <details id="feishu-template-settings" hidden style="margin-top: 10px;">
+          <summary class="field-label" style="cursor: pointer;">飞书请求体模板（可选，所有飞书地址共用）</summary>
+          <textarea id="input-feishu-template" rows="5" spellcheck="false" aria-label="飞书 JSON 请求体模板"
+                    placeholder='{"msg_type":"text","content":{"text":"{text}"}}'></textarea>
+          <div class="field-helper" style="display: block;">
+            留空使用默认文本。自定义 JSON 需包含 msg_type。可在字符串值里填写
+            <code>{title}</code> 标题、<code>{content}</code> 正文、<code>{text}</code> 完整文本、
+            <code>{time}</code> 发送时间。保存配置后再发送测试。
+          </div>
+        </details>
         <div class="field-helper" style="margin-top: 10px;">
           渠道配置教程：
           <a href="https://www.lndo.top/blog/fn-message-bots-channels" target="_blank" rel="noopener noreferrer">
@@ -2081,6 +2091,12 @@
       return wrap;
     }
 
+    function syncFeishuTemplateVisibility() {
+      const hasFeishu = Array.from(channelsBody.querySelectorAll("select")).some(sel => sel.value === "feishu");
+      document.getElementById("feishu-template-settings").hidden =
+        !hasFeishu && !document.getElementById("input-feishu-template").value.trim();
+    }
+
     function createChannelRow(chType, url, enabled) {
       const tr = document.createElement("tr");
       const initiallyEnabled = enabled !== false;
@@ -2308,7 +2324,8 @@
           const inp = document.createElement("input");
           inp.type = "text";
           inp.className = "channel-url-input";
-          inp.placeholder = "例如：https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...";
+          inp.placeholder = type === "feishu" ? "https://open.feishu.cn/open-apis/bot/v2/hook/..."
+            : "例如：https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...";
           inp.value = val || "";
           tdUrl.appendChild(inp);
         }
@@ -2318,6 +2335,7 @@
       sel.addEventListener("change", function() {
         const prevVal = readCurrentSerializedUrl();
         setChannelWidget(sel.value, prevVal);
+        syncFeishuTemplateVisibility();
       });
 
       const tdOp = document.createElement("td");
@@ -2351,6 +2369,7 @@
       delBtn.title = "删除该渠道配置";
       delBtn.onclick = () => {
         channelsBody.removeChild(tr);
+        syncFeishuTemplateVisibility();
       };
       ops.appendChild(enableLabel);
       ops.appendChild(delBtn);
@@ -2361,6 +2380,7 @@
       tr.appendChild(tdOp);
 
       channelsBody.appendChild(tr);
+      syncFeishuTemplateVisibility();
     }
 
     function eventTemplateStatus(eventType) {
@@ -2640,6 +2660,7 @@
       const payload = {
         events,
         channels,
+        feishu_payload_template: document.getElementById("input-feishu-template").value.trim(),
         web_password_enabled: document.getElementById("input-web-password-enabled").checked,
         log_retention_days: document.getElementById("input-log-days").value,
         logger_poll_interval: document.getElementById("input-poll-interval").value,
@@ -3162,6 +3183,7 @@
 
         document.getElementById("input-bark-icon").value =
           typeof data.bark_icon === "string" ? data.bark_icon : "";
+        document.getElementById("input-feishu-template").value = data.feishu_payload_template || "";
 
         const selected = new Set(data.selected_events || []);
         let sshRemindMin = parseInt(data.ssh_open_remind_minutes, 10);

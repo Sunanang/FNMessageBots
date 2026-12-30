@@ -1,12 +1,13 @@
 """
-企业微信应用、通用 Webhook、MeoW 渠道的参数解析与校验（配置加载、Web 保存、发送共用）。
+渠道参数解析与校验（配置加载、Web 保存、发送共用）。
 """
 
 from __future__ import annotations
 
 import json
+import re
 import urllib.parse
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple
 
 WECOM_API_BASE_DEFAULT = "https://qyapi.weixin.qq.com"
 MEOW_API_BASE_DEFAULT = "https://api.chuckfang.com"
@@ -15,6 +16,7 @@ WEBHOOK_METHODS = ("POST", "GET", "PUT")
 WEBHOOK_CONTENT_TYPES = ("json", "form", "text")
 WEBHOOK_DEFAULT_BODY = '{"title": "{title}", "content": "{content}"}'
 WEBHOOK_PLACEHOLDERS = ("title", "content", "text", "time")
+_WEBHOOK_TOKEN = re.compile(r"\{(" + "|".join(WEBHOOK_PLACEHOLDERS) + r")\}")
 
 _CONTENT_TYPE_HEADERS = {
     "json": "application/json; charset=utf-8",
@@ -91,6 +93,43 @@ def validate_meow(obj: Dict[str, Any]) -> str:
     return ""
 
 
+def _fill(template: str, values: Dict[str, str], encode: Callable[[str], str] = str) -> str:
+    # 只扫描原始模板，避免标题或正文中的占位符被二次替换。
+    return _WEBHOOK_TOKEN.sub(lambda m: encode(values.get(m[1], "")), template)
+
+
+# ---------- 飞书 ----------
+
+def parse_feishu_template(raw: str) -> Tuple[Optional[Dict[str, Any]], str]:
+    """留空沿用内置文本消息。自定义模板必须是带 msg_type 的 JSON 对象。"""
+    if not isinstance(raw, str):
+        return None, "飞书请求体模板必须为字符串。"
+    if not raw.strip():
+        return None, ""
+    try:
+        obj, err = parse_json_object(raw, "飞书请求体模板")
+        # json.loads 允许 NaN 和 Infinity，但 requests 发送 JSON 时会拒绝它们。
+        json.dumps(obj, allow_nan=False)
+    except (ValueError, RecursionError):
+        return None, "飞书请求体模板包含无效数字或嵌套过深。"
+    if obj is None:
+        return None, err
+    if not isinstance(obj.get("msg_type"), str) or not obj["msg_type"].strip():
+        return None, "飞书请求体模板须包含非空字符串 msg_type。"
+    return obj, ""
+
+
+def render_feishu_template(node: Any, values: Dict[str, str]) -> Any:
+    """只替换 JSON 字符串值，保留键和类型。由连接池在发送时统一做 JSON 转义。"""
+    if isinstance(node, str):
+        return _fill(node, values)
+    if isinstance(node, list):
+        return [render_feishu_template(item, values) for item in node]
+    if isinstance(node, dict):
+        return {key: render_feishu_template(value, values) for key, value in node.items()}
+    return node
+
+
 # ---------- 通用 Webhook ----------
 
 def parse_headers(raw: Any) -> Tuple[Dict[str, str], str]:
@@ -127,13 +166,6 @@ def webhook_fields(obj: Dict[str, Any]) -> Dict[str, Any]:
         "headers": obj.get("headers") or "",
         "body": body,
     }
-
-
-def _fill(template: str, values: Dict[str, str], encode) -> str:
-    out = template
-    for k in WEBHOOK_PLACEHOLDERS:
-        out = out.replace("{" + k + "}", encode(values.get(k, "")))
-    return out
 
 
 def render_webhook_request(

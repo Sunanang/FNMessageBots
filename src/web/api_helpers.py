@@ -15,6 +15,7 @@ def build_notifier_from_raw(raw: dict) -> MultiPlatformNotifier:
         wechat_webhook_url=raw.get("wechat_webhook_url", ""),
         dingtalk_webhook_url=raw.get("dingtalk_webhook_url", ""),
         feishu_webhook_url=raw.get("feishu_webhook_url", ""),
+        feishu_payload_template=raw.get("feishu_payload_template", ""),
         bark_url=raw.get("bark_url", ""),
         bark_icon=raw.get("bark_icon", "") or "",
         pushplus_params=raw.get("pushplus_params", ""),

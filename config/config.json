@@ -2,6 +2,7 @@
   "wechat_webhook_url": "",
   "dingtalk_webhook_url": "",
   "feishu_webhook_url": "",
+  "feishu_payload_template": "",
   "bark_url": "",
   "bark_icon": "",
   "magic_push_params": "",
