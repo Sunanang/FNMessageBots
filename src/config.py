@@ -8,7 +8,7 @@ import json
 from typing import List, Dict, Any
 from dataclasses import dataclass, field, fields
 from pathlib import Path
-from notifier.channel_params import validate_channel_json
+from notifier.channel_params import parse_feishu_template, validate_channel_json
 from utils.message_template import empty_templates, normalize_message_templates
 from utils.startup_quiet import DEFAULT_SECONDS as STARTUP_QUIET_DEFAULT_SECONDS, clamp_seconds as clamp_startup_quiet_seconds
 from utils.value_parser import as_bool
@@ -125,6 +125,7 @@ class Config:
     notification_restart_consecutive_failures: int = 10
     notification_restart_window: int = 1800  # 30分钟
     notification_restart_cooldown: int = 21600  # 6小时
+    feishu_payload_template: str = ""  # 飞书 JSON 请求体模板，留空使用默认文本
     
 
     
@@ -224,6 +225,7 @@ class Config:
             self.dingtalk_webhook_url = data["dingtalk_webhook_url"]
         if not env_skip("feishu_webhook_url") and "feishu_webhook_url" in data and isinstance(data["feishu_webhook_url"], str):
             self.feishu_webhook_url = data["feishu_webhook_url"]
+        self.feishu_payload_template = data.get("feishu_payload_template", "")
         if not env_skip("bark_url") and "bark_url" in data and isinstance(data["bark_url"], str):
             self.bark_url = data["bark_url"]
         if not env_skip("bark_icon") and "bark_icon" in data and isinstance(data["bark_icon"], str):
@@ -549,6 +551,9 @@ class Config:
         
         if self.feishu_webhook_url and not self.feishu_webhook_url.startswith('http'):
             raise ValueError("FEISHU_WEBHOOK_URL 必须是有效的URL")
+        _, err = parse_feishu_template(self.feishu_payload_template)
+        if err:
+            raise ValueError(err)
         
         if self.bark_url and not self.bark_url.startswith('http'):
             raise ValueError("BARK_URL 必须是有效的URL")

@@ -27,7 +27,9 @@ from utils.logtime_display import display_now_str
 from utils.value_parser import as_bool
 from .channel_params import (
     meow_fields,
+    parse_feishu_template,
     parse_json_object,
+    render_feishu_template,
     render_webhook_request,
     validate_meow,
     validate_webhook,
@@ -137,6 +139,15 @@ class MultiPlatformMessage:
             "content": {
                 "text": self.merged_plain_text()
             }
+        }
+
+    def webhook_values(self) -> Dict[str, str]:
+        """飞书和通用 Webhook 共用同一组消息占位符。"""
+        return {
+            "title": self.title or "",
+            "content": self.content or "",
+            "text": self.merged_plain_text(),
+            "time": display_now_str(),
         }
 
 
@@ -532,7 +543,8 @@ class MultiPlatformNotifier:
                  dedup_window: int = 300,
                  pool_size: int = 10,
                  retries: int = 3,
-                 timeout: int = 10):
+                 timeout: int = 10,
+                 feishu_payload_template: str = ""):
         """
         初始化通知器
         
@@ -540,6 +552,7 @@ class MultiPlatformNotifier:
             wechat_webhook_url: 企业微信Webhook URL
             dingtalk_webhook_url: 钉钉Webhook URL
             feishu_webhook_url: 飞书Webhook URL
+            feishu_payload_template: 所有飞书地址共用的 JSON 请求体模板，留空发送默认文本
             bark_url: Bark推送URL
             pushplus_params: PushPlus 参数（JSON 字符串，多个用 | 分隔）
             magic_push_params: 魔法推送（JSON 含 base_url、token、可选 title / use_inbound，多个用 | 分隔）
@@ -555,6 +568,7 @@ class MultiPlatformNotifier:
         self.wechat_webhook_url = wechat_webhook_url
         self.dingtalk_webhook_url = dingtalk_webhook_url
         self.feishu_webhook_url = feishu_webhook_url
+        self.feishu_template, self.feishu_template_error = parse_feishu_template(feishu_payload_template)
         self.bark_url = bark_url
         self.bark_icon = (bark_icon or "").strip()
         self.pushplus_params = pushplus_params or ""
@@ -1129,7 +1143,10 @@ class MultiPlatformNotifier:
 
     def _send_to_feishu(self, message: MultiPlatformMessage) -> tuple:
         """发送到飞书。返回 (是否有任一成功, 渠道结果 dict)。"""
-        payload = message.to_feishu_format()
+        if self.feishu_template_error:
+            return False, self._channel_result("飞书", [{"success": False, "error": self.feishu_template_error}])
+        payload = (message.to_feishu_format() if self.feishu_template is None
+                   else render_feishu_template(self.feishu_template, message.webhook_values()))
         urls = self._iter_urls(self.feishu_webhook_url)
         results = [self._check_business_result(self.connection_pool.post(url, payload), 0, "code", "StatusCode") for url in urls]
         any_ok = any(r.get("success") for r in results)
@@ -1602,12 +1619,7 @@ class MultiPlatformNotifier:
         param_list = self._iter_urls(self.webhook_params)
         if not param_list:
             return False, {"channel": "通用Webhook", "success": False, "response": None, "error": "未配置"}
-        values = {
-            "title": message.title or "",
-            "content": message.content or "",
-            "text": message.merged_plain_text(),
-            "time": display_now_str(),
-        }
+        values = message.webhook_values()
         results = []
         for param_str in param_list:
             obj, err = parse_json_object(param_str, "通用 Webhook")
